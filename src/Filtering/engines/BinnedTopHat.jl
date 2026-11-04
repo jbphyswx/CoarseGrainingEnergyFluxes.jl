@@ -120,33 +120,40 @@ function _binned_lines(h::NTuple{D,T}, rin::T, rout::T) where {D,T}
 end
 
 """
-    binned_tophat_plan(grid, kernel::TopHatKernel, scale; mask_strategy = ZeroFill()) -> BinnedTopHatPlan
+    binned_tophat_plan(grid, kernel::TopHatKernel, scale; mask_strategy = ZeroFill(), execution = SerialBackend())
+        -> BinnedTopHatPlan
 
 The binned top-hat over the cells of a Cartesian grid with no lattice of its own, a node set or a
 curvilinear mesh: the same sum as its neighbour-list engine, over the cells whose centres lie within
-`kernel_radius` of the target's, each image of a cell across a periodic direction at its own distance.
+`kernel_radius` of the target's, each image of a cell across a periodic direction at its own distance. The
+window masses are built on `execution`'s threads.
 """
 function binned_tophat_plan(
     grid::FlowGeometries.Grids.AbstractGrid{G,T}, kernel::Kernels.TopHatKernel, scale::T;
-    mask_strategy::AbstractMaskStrategy = ZeroFill(), kwargs...,
+    mask_strategy::AbstractMaskStrategy = ZeroFill(),
+    execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.SerialBackend(), kwargs...,
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.AbstractCartesianGeometry{T}}
     D = FlowGeometries.Grids.ncoordinates(grid)
     bp = BinnedPoints(grid, Val(D))
-    return _binned_tophat_plan(bp, T(Kernels.kernel_radius(kernel, scale, Val(D))), mask_strategy, nothing, nothing)
+    return _binned_tophat_plan(bp, T(Kernels.kernel_radius(kernel, scale, Val(D))), mask_strategy, nothing, nothing,
+                               nothing, _build_share(execution))
 end
 
 """
-    binned_tophat_plan(grid::CurvilinearGrid, kernel::TopHatKernel{CellOverlap}, scale; mask_strategy, cache_strategy)
+    binned_tophat_plan(grid::CurvilinearGrid, kernel::TopHatKernel{CellOverlap}, scale; mask_strategy, cache_strategy,
+                       execution)
 
 The binned top-hat over a Cartesian curvilinear mesh, each cell weighted by its area inside the disk: bins
 wholly within `R − ρ` of every target in a bin add as runs, points within `R − ρ` count whole, and the cells
 whose centres lie within `ρ` of the disk's edge take their polygon's fraction inside
 ([`BinnedEdgeCells`](@ref)), held per target where `cache_strategy` keeps them. `ZeroFill` divides by the disk's
-area, the mesh having no lattice past its edge.
+area, the mesh having no lattice past its edge. The window masses and the held fractions are built on
+`execution`'s threads.
 """
 function binned_tophat_plan(
     grid::FlowGeometries.Grids.CurvilinearGrid{T,G,2}, kernel::Kernels.TopHatKernel{Kernels.CellOverlap}, scale::T;
-    mask_strategy::AbstractMaskStrategy = ZeroFill(), cache_strategy::AbstractCacheStrategy = AlwaysCache(), kwargs...,
+    mask_strategy::AbstractMaskStrategy = ZeroFill(), cache_strategy::AbstractCacheStrategy = AlwaysCache(),
+    execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.SerialBackend(), kwargs...,
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.AbstractCartesianGeometry{T}}
     bp = BinnedPoints(grid, Val(2))
     poly = OverlapPolygons(grid, Kernels.kernel_radius(kernel, scale))
@@ -167,41 +174,51 @@ function binned_tophat_plan(
     end
     inner = max(R - ρ, zero(T))
     open = BinnedEdgeCells(vx, vy, R, inner^2, (R + ρ)^2, nothing)
-    fp = _binned_tophat_plan(bp, R + ρ, mask_strategy, open, inner)
-    edge = BinnedEdgeCells(vx, vy, R, inner^2, (R + ρ)^2,
-                           _binned_edge_cache(fp, open, cache_strategy))
-    # `ZeroFill` divides by the disk's area; `Deformable` by the active cells' weights, found above.
-    mask_strategy isa ZeroFill && fill!(fp.invden, _inv_mass(T(π) * R^2))
+    b = _build_share(execution)
+    fp = _binned_tophat_plan(bp, R + ρ, mask_strategy, open, inner, _disk_mass(mask_strategy, R), b)
+    edge = BinnedEdgeCells(vx, vy, R, inner^2, (R + ρ)^2, _binned_edge_cache(fp, open, cache_strategy, b))
     return BinnedTopHatPlan(fp.points, fp.rad, fp.lines, fp.win, fp.wout, fp.buffers, fp.invden, fp.strategy,
                             fp.bound, edge)
 end
 
-# The plan over `bp` reaching `rad`, with its window masses. Bins wholly within `rin` of every target in a bin
-# add as runs (`rin = rad` under the centre test).
-function _binned_tophat_plan(bp::BinnedPoints{D,T}, rad::T, mask_strategy, edge, rin) where {D, T}
+# `ZeroFill` divides a mesh's window by the disk's area; `Deformable` by the active cells' weights, which the build sums.
+_disk_mass(::ZeroFill, R::T) where {T} = T(π) * R^2
+_disk_mass(::AbstractMaskStrategy, _) = nothing
+
+# The plan over `bp` reaching `rad`, with its window masses: `mass` at every point, or (`nothing`) the window sums of
+# the measures the strategy counts, rows of bins split among `backend`'s threads. Bins wholly within `rin` of every
+# target in a bin add as runs (`rin = rad` under the centre test).
+function _binned_tophat_plan(bp::BinnedPoints{D,T}, rad::T, mask_strategy, edge, rin, mass, backend) where {D, T}
     # An offset formed from coordinates of magnitude up to `xmax` is off by a few ulps of `xmax`, so a bin's
     # points lie in its box to that much; the run and the reach are widened and narrowed by it.
     xmax = maximum(d -> maximum(abs, bp.x[d]) + abs(bp.period[d]), 1:D)
     δ = 16 * eps(T) * (xmax + rad)
     lines, win, wout = _binned_lines(bp.h, (rin === nothing ? rad : rin) - δ, rad + δ)
-    n = length(bp.order)
     buf = _binned_buffer(bp)
+    invden = _binned_invden(bp, buf, mask_strategy, mass, rad, lines, win, wout, edge, backend)
+    return BinnedTopHatPlan(bp, rad, lines, win, wout, [buf], invden, mask_strategy, bp.mask !== nothing, edge)
+end
+
+_binned_invden(bp::BinnedPoints{D,T}, _buf, _strategy, mass::T, _...) where {D,T} = fill(_inv_mass(mass), length(bp.order))
+
+function _binned_invden(bp::BinnedPoints{D,T}, buf, mask_strategy, ::Nothing, rad, lines, win, wout, edge, backend) where {D,T}
+    n = length(bp.order)
     values, prefix, sums = buf
     deformable = mask_strategy isa Deformable && bp.mask !== nothing
-    # The window mass: the same sum over the measures of the points the strategy counts.
     @inbounds for s in 1:n
         values[s] = (deformable && !bp.mask[s]) ? zero(T) : bp.measure[s]
     end
     _binned_scan!(prefix, values, bp)
     den = Vector{T}(undef, n)
-    _binned_sweep!((den,), Returns(true), bp, (values,), (prefix,), (sums,), rad, lines, win, wout,
-                   1:prod(Base.tail(bp.nb)), edge)
+    _share_run(backend, 1:prod(Base.tail(bp.nb))) do rows
+        _binned_sweep!((den,), Returns(true), bp, (values,), (prefix,), (sums,), rad, lines, win, wout, rows, edge)
+    end
     invden = similar(den)
     @inbounds for s in 1:n
         t = bp.order[s]
         invden[t] = (deformable && !bp.mask[s]) ? zero(T) : _inv_mass(den[t])
     end
-    return BinnedTopHatPlan(bp, rad, lines, win, wout, [buf], invden, mask_strategy, bp.mask !== nothing, edge)
+    return invden
 end
 
 # The fraction of point `s`'s cell, at the image `shift`, inside the disk about `p`.
@@ -212,50 +229,51 @@ end
 end
 
 # Every target's cells in the band between `rin2` and `rout2`, their fractions held in bin order, or `nothing`
-# where `strategy` keeps none.
-function _binned_edge_cache(fp::BinnedTopHatPlan{D,T}, e::BinnedEdgeCells{T}, strategy) where {D,T}
-    n = length(fp.points.order)
-    count = _cache_entries(strategy) do
-        _binned_edge_pass((m, _, _, _) -> m + 1, 0, fp, e)
-    end
-    count === nothing && return nothing
-    ptr = zeros(Int, n + 1)
-    src = Vector{Int32}(undef, count)
-    frac = Vector{T}(undef, count)
+# where `strategy` keeps none: each target's count, their running sums, then each target's entries, both passes
+# splitting the bins among `backend`'s threads, every target writing its own slots.
+function _binned_edge_cache(fp::BinnedTopHatPlan{D,T}, e::BinnedEdgeCells{T}, strategy, backend) where {D,T}
+    _cache_keep(strategy) || return nothing
+    bp = fp.points
+    n = length(bp.order)
+    strides = accumulate(*, (1, Base.front(bp.nb)...))
+    cart = CartesianIndices(bp.nb)
+    ptr = Vector{Int}(undef, n + 1)
     ptr[1] = 1
-    _binned_edge_pass(0, fp, e) do m, s, s1, fr
-        m += 1
-        src[m] = s1
-        frac[m] = fr
-        ptr[s + 1] = m + 1
-        m
+    _share_run(backend, 1:prod(bp.nb)) do bins
+        @inbounds for b in bins, s in bp.ptr[b]:(bp.ptr[b + 1] - 1)
+            ptr[s + 1] = _binned_band((m, _, _) -> m + 1, 0, fp, e, s, Tuple(cart[b]), strides)
+        end
+        return nothing
     end
-    # A target with no cell in the band holds an empty run.
     @inbounds for s in 1:n
-        ptr[s + 1] = max(ptr[s + 1], ptr[s])
+        ptr[s + 1] += ptr[s]
+    end
+    src = Vector{Int32}(undef, ptr[n + 1] - 1)
+    frac = Vector{T}(undef, ptr[n + 1] - 1)
+    _share_run(backend, 1:prod(bp.nb)) do bins
+        @inbounds for b in bins, s in bp.ptr[b]:(bp.ptr[b + 1] - 1)
+            _binned_band(ptr[s], fp, e, s, Tuple(cart[b]), strides) do m, s1, fr
+                src[m] = s1
+                frac[m] = fr
+                m + 1
+            end
+        end
+        return nothing
     end
     return (ptr, src, frac)
 end
 
-# Fold `acc = f(acc, s, s₁, fr)` over every target `s` (bin order) and each cell `s₁` in its band with fraction
-# `fr`.
-function _binned_edge_pass(f::F, acc, fp::BinnedTopHatPlan{D,T}, e::BinnedEdgeCells{T}) where {F,D,T}
+# Fold `acc = f(acc, s₁, fr)` over the cells `s₁` in the band of target `s` (bin order) of bin `I0`, `fr` the
+# fraction of `s₁`'s cell inside the disk.
+@inline function _binned_band(f::F, acc, fp::BinnedTopHatPlan{D,T}, e::BinnedEdgeCells{T}, s::Int, I0, strides) where {F,D,T}
     bp = fp.points
-    strides = accumulate(*, (1, Base.front(bp.nb)...))
-    cart = CartesianIndices(bp.nb)
-    @inbounds for b in 1:prod(bp.nb)
-        I0 = Tuple(cart[b])
-        J0 = map(j -> j - 1, Base.tail(I0))
-        for s in bp.ptr[b]:(bp.ptr[b + 1] - 1)
-            p = ntuple(d -> bp.x[d][s], Val(D))
-            acc = _binned_within(acc, bp, p, I0[1] - 1, J0, e.rout2, fp.lines, fp.wout, strides) do a, s1, d2, shift
-                d2 > e.rin2 || return a
-                fr = _edge_fraction(e, s1, p, shift)
-                iszero(fr) ? a : f(a, s, s1, fr)
-            end
-        end
+    p = ntuple(d -> @inbounds(bp.x[d][s]), Val(D))
+    J0 = map(j -> j - 1, Base.tail(I0))
+    return _binned_within(acc, bp, p, I0[1] - 1, J0, e.rout2, fp.lines, fp.wout, strides) do a, s1, d2, shift
+        d2 > e.rin2 || return a
+        fr = _edge_fraction(e, s1, p, shift)
+        iszero(fr) ? a : f(a, s1, fr)
     end
-    return acc
 end
 
 # One field's `(values, scan, sums)` buffers.

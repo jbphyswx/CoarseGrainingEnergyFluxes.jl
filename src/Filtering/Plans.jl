@@ -238,21 +238,21 @@ function plan_execution end
 plan_execution(plan::PhysicalFilterPlan) = plan.execution
 
 """
-    analysis_status(plan) -> (; converged, iterations, residual)
-    analysis_status(workspace) -> (; converged, iterations, residual)
+    analysis_status(plan) -> FlowTransformBindings.SolverResult
+    analysis_status(workspace) -> FlowTransformBindings.SolverResult
 
-The outcome of the analysis of `plan`'s last apply. A plan whose analysis is a least-squares fit (NUFSHT's
-over a spherical node set) passes on the fitting library's report, combined with its mask's fit: a fit that
-stops short still writes its coefficients, and is reported here. Every other plan's analysis is exact,
-`(true, 0, 0)`. A diagnostic workspace reports the worst of the [`LeastSquares`](@ref) fits its generalized
-convolution has run.
+The outcome of the least-squares fit of `plan`'s last apply: NUFSHT's over a spherical node set under
+[`LeastSquares`](@ref), combined with its mask's fit; a fit that stops short still writes its coefficients, and is
+reported here. A diagnostic workspace reports the worst of the fits its generalized convolution has run. A plan or
+workspace whose analysis is a quadrature or an exact transform fits nothing and has no method.
 """
-analysis_status(::AbstractFilterPlan) = AnalysisStatus{Float64}((true, 0, 0.0))
+function analysis_status end
 
-const AnalysisStatus{T} = @NamedTuple{converged::Bool, iterations::Int, residual::T}
-_exact_status(::Type{T}) where {T} = AnalysisStatus{T}((true, 0, zero(T)))
-_combine_status(a::AnalysisStatus{T}, b::AnalysisStatus{T}) where {T} =
-    AnalysisStatus{T}((a.converged & b.converged, max(a.iterations, b.iterations), max(a.residual, b.residual)))
+# The outcome a fit holds before it has run, and the worst of two.
+_unsolved_status(::Type{T}) where {T} = FlowTransformBindings.SolverResult{T}(false, 0, zero(T))
+_combine_status(a::FlowTransformBindings.SolverResult{T}, b::FlowTransformBindings.SolverResult{T}) where {T} =
+    FlowTransformBindings.SolverResult{T}(a.converged & b.converged, max(a.iterations, b.iterations),
+                                          max(a.residual, b.residual))
 
 """
     prepare_workspace(backend, grid, footprint) -> workspace

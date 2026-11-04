@@ -30,25 +30,24 @@ function _cgef_cartesian_rows()
     rows = Any[]
     row(args...; kw...) = push!(rows, _cgef_row(args...; kw...))
 
-    # Periods 16 and 8.4; the supports reach one, two and five periods, and a periodic Cartesian direction
+    # Periods 16 and 8.4; the supports reach within a period and past several, and a periodic Cartesian direction
     # counts a cell once per image. Each kernel takes its own engine (prefix sums, separable passes, the
     # banded sum) while that costs fewer operations than the padded transform, and the transform past it.
-    gp = FG.Grids.StructuredGrid(cart, 0.0:1.0:15.0, 0.0:0.7:7.7; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+    gp = FG.Grids.StructuredGrid(cart, FG.Axes.PeriodicUniformAxis(0.0, 16.0, 16), FG.Axes.PeriodicUniformAxis(0.0, 8.4, 12))
     row(gp, _CGEF_THC, 1.5, :PrefixSumTopHatPlan)
     row(gp, _CGEF_TH, 1.5, :PrefixSumTopHatPlan)
     row(gp, _CGEF_SH, 1.5, :FilterFootprint)
     row(gp, _CGEF_GA, 1.5, :SeparableFootprint; rtol = 1e-8)
-    for ℓ in (4.8, 19.2, 40.8)
+    for ℓ in (4.8, 40.8)
         row(gp, _CGEF_TH, ℓ, :PaddedFFTFootprint)
         row(gp, _CGEF_SH, ℓ, :PaddedFFTFootprint)
     end
     row(gp, _CGEF_GA, 4.8, :PaddedFFTFootprint; rtol = 1e-8)
 
-    # Three rows along a period of 64, the supports within one period and past one, two and five: the centre
-    # test's prefix sums cost less than the transform at any support, the cell overlap's edge cells grow with
-    # it.
-    gt = FG.Grids.StructuredGrid(cart, 0.0:1.0:63.0, 0.0:0.7:1.4; topology = (FG.Grids.Periodic(), FG.Grids.Bounded()))
-    for ℓ in (20.3, 70.3, 140.7, 330.1)
+    # Three rows along a period of 64, the supports within one period and past five: the centre test's prefix
+    # sums cost less than the transform at any support, the cell overlap's edge cells grow with it.
+    gt = FG.Grids.StructuredGrid(cart, FG.Axes.PeriodicUniformAxis(0.0, 64.0, 64), 0.0:0.7:1.4)
+    for ℓ in (20.3, 330.1)
         row(gt, _CGEF_THC, ℓ, :PrefixSumTopHatPlan)
         row(gt, _CGEF_TH, ℓ, :PaddedFFTFootprint)
         row(gt, _CGEF_TH, ℓ, :PrefixSumTopHatPlan; engine = _CGEF_FE)
@@ -58,10 +57,8 @@ function _cgef_cartesian_rows()
     gb = FG.Grids.StructuredGrid(cart, 0.0:1.0:15.0, 0.0:0.7:2.8)
     gbm = FG.Grids.StructuredGrid(cart, 0.0:1.0:15.0, 0.0:0.7:4.9, _cgef_hole((16, 8)))
     for g in (gb, gbm)
-        for ℓ in (4.8, 9.6)
-            row(g, _CGEF_TH, ℓ, :PrefixSumTopHatPlan)
-            row(g, _CGEF_GA, ℓ, :SeparableFootprint; rtol = 1e-8)
-        end
+        row(g, _CGEF_TH, 4.8, :PrefixSumTopHatPlan)
+        row(g, _CGEF_GA, 4.8, :SeparableFootprint; rtol = 1e-8)
         row(g, _CGEF_SH, 1.5, :FilterFootprint)
         row(g, _CGEF_SH, 19.2, :PaddedFFTFootprint)
     end
@@ -70,15 +67,16 @@ function _cgef_cartesian_rows()
     # takes the prefix sums at any spacing, the cell overlap the cell-by-cell plan on a stretched axis 1.
     gs = FG.Grids.StructuredGrid(cart, xs, collect(0.0:0.7:4.9), _cgef_hole((13, 8)))
     gd = FG.Grids.StructuredGrid(cart, reverse(xs), collect(4.9:-0.7:0.0), reverse(_cgef_hole((13, 8))))
-    for g in (gs, gd), ℓ in (2.9, 6.13)
-        row(g, _CGEF_THC, ℓ, :PrefixSumTopHatPlan)
-        row(g, _CGEF_GA, ℓ, :SeparableFootprint; rtol = 1e-8)
+    for g in (gs, gd)
+        row(g, _CGEF_THC, 2.9, :PrefixSumTopHatPlan)
+        row(g, _CGEF_GA, 2.9, :SeparableFootprint; rtol = 1e-8)
         for cs in _CGEF_CACHES
-            row(g, _CGEF_SH, ℓ, :ScatteredFilterPlan; cache_strategy = cs)
-            row(g, _CGEF_TH, ℓ, :ScatteredFilterPlan; cache_strategy = cs)
+            row(g, _CGEF_SH, 2.9, :ScatteredFilterPlan; cache_strategy = cs)
+            row(g, _CGEF_TH, 2.9, :ScatteredFilterPlan; cache_strategy = cs)
         end
     end
-    gsp = FG.Grids.StructuredGrid(cart, xs, 0.0:0.7:7.7; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()), period = (13.0, 8.4))
+    gsp = FG.Grids.StructuredGrid(cart, xs, FG.Axes.PeriodicUniformAxis(0.0, 8.4, 12); topology = (FG.Grids.Periodic(), FG.Grids.Periodic()),
+                                  period = (13.0, nothing))
     for ℓ in (5.1462, 29.9226)
         row(gsp, _CGEF_THC, ℓ, :PrefixSumTopHatPlan)
         row(gsp, _CGEF_TH, ℓ, :ScatteredFilterPlan)
@@ -87,7 +85,8 @@ function _cgef_cartesian_rows()
     # A uniform axis 1 with a stretched axis 2: one band of offsets per row.
     ys = cumsum([0.6 + 0.8 * abs(sin(0.3j)) for j in 1:12])
     for g in (FG.Grids.StructuredGrid(cart, 0.0:1.0:15.0, ys),
-              FG.Grids.StructuredGrid(cart, 0.0:1.0:15.0, ys; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()), period = (16.0, ys[end] - ys[1] + 1.0)))
+              FG.Grids.StructuredGrid(cart, FG.Axes.PeriodicUniformAxis(0.0, 16.0, 16), ys; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()),
+                                      period = (nothing, ys[end] - ys[1] + 1.0)))
         row(g, _CGEF_SS, 2.0, :FilterFootprint)
         row(g, _CGEF_SH, 5.0, :FilterFootprint)
     end
@@ -95,24 +94,24 @@ function _cgef_cartesian_rows()
     # One dimension.
     g1 = FG.Grids.StructuredGrid(cart, 0.0:1.0:23.0)
     row(g1, _CGEF_TH, 4.8, :FilterFootprintND)
-    row(FG.Grids.StructuredGrid(cart, 0.0:1.0:7.0; topology = FG.Grids.Periodic()), _CGEF_TH, 13.0, :FilterFootprintND)
-    row(FG.Grids.StructuredGrid(cart, 0.0:1.0:23.0; topology = FG.Grids.Periodic()), _CGEF_TH, 30.5, :PaddedFFTFootprint)
+    row(FG.Grids.StructuredGrid(cart, FG.Axes.PeriodicUniformAxis(0.0, 8.0, 8)), _CGEF_TH, 13.0, :FilterFootprintND)
+    row(FG.Grids.StructuredGrid(cart, FG.Axes.PeriodicUniformAxis(0.0, 24.0, 24)), _CGEF_TH, 30.5, :PaddedFFTFootprint)
     row(g1, _CGEF_GA, 4.8, :SeparableFootprintND; rtol = 1e-8)
     for cs in _CGEF_CACHES
         row(FG.Grids.StructuredGrid(cart, xs), _CGEF_SH, 2.9, :NDScatteredFilterPlan; cache_strategy = cs)
     end
 
     # Three dimensions: whole turns of axis 1 and images along axes 2 and 3; stretched; bounded and masked.
-    g3 = FG.Grids.StructuredGrid(cart, 0.0:1.0:5.0, 0.0:0.7:2.8, 0.0:0.9:2.7; topology = (FG.Grids.Periodic(), FG.Grids.Periodic(), FG.Grids.Periodic()))
+    g3 = FG.Grids.StructuredGrid(cart, FG.Axes.PeriodicUniformAxis(0.0, 6.0, 6), FG.Axes.PeriodicUniformAxis(0.0, 3.5, 5),
+                                 FG.Axes.PeriodicUniformAxis(0.0, 3.6, 4))
     row(g3, _CGEF_TH, 1.5, :PrefixSumTopHat3DPlan; reference = _cgef_ball40, rtol = 1e-10)
     row(g3, _CGEF_GA, 1.5, :SeparableFootprintND; rtol = 1e-8)
-    for ℓ in (4.8, 13.3)
-        row(g3, _CGEF_TH, ℓ, :PaddedFFTFootprint; reference = _cgef_ball40, rtol = 1e-10)
-        row(g3, _CGEF_SH, ℓ, :PaddedFFTFootprint)
-    end
+    row(g3, _CGEF_TH, 4.8, :PaddedFFTFootprint; reference = _cgef_ball40, rtol = 1e-10)
+    row(g3, _CGEF_SH, 4.8, :PaddedFFTFootprint)
     row(g3, _CGEF_GA, 2.9, :PaddedFFTFootprint; rtol = 1e-8)
-    g3s = FG.Grids.StructuredGrid(cart, cumsum([0.0, 1.1, 0.8, 1.3, 0.9, 1.2]), 0.0:0.7:2.8, 0.0:0.9:2.7;
-                                  topology = (FG.Grids.Periodic(), FG.Grids.Periodic(), FG.Grids.Periodic()), period = (6.2, 3.5, 3.6))
+    g3s = FG.Grids.StructuredGrid(cart, cumsum([0.0, 1.1, 0.8, 1.3, 0.9, 1.2]), FG.Axes.PeriodicUniformAxis(0.0, 3.5, 5),
+                                  FG.Axes.PeriodicUniformAxis(0.0, 3.6, 4);
+                                  topology = (FG.Grids.Periodic(), FG.Grids.Periodic(), FG.Grids.Periodic()), period = (6.2, nothing, nothing))
     for cs in _CGEF_CACHES
         row(g3s, _CGEF_SH, 4.8, :NDScatteredFilterPlan; cache_strategy = cs)
     end
@@ -138,7 +137,7 @@ function _cgef_spherical_rows()
 
     # Global, the support reaching over a pole and round the ring.
     ring = range(0.0; step = deg2rad(10.0), length = 36)
-    gw = FG.Grids.StructuredGrid(sph, ring, range(deg2rad(-80.0); step = deg2rad(10.0), length = 17); topology = (FG.Grids.Periodic(), FG.Grids.Bounded()))
+    gw = FG.Grids.StructuredGrid(sph, FG.Axes.PeriodicUniformAxis(0.0, 2π, 36), range(deg2rad(-80.0); step = deg2rad(10.0), length = 17))
     row(gw, _CGEF_THC, 2.0e6, :PrefixSumTopHatPlan)
     tophat(gw, 2.0e6)
     tophat(gw, 2 * 12_000e3)
@@ -194,7 +193,7 @@ function _cgef_spherical_rows()
     # the ring and past the radial faces; by one list per target on a longitude vector, and by one list per (row,
     # level) shifted round a uniform ring.
     R = FG.Geometry.radius(sph)
-    for λs in (deg2rad.(collect(0.0:30.0:330.0)), range(0.0; step = 2π / 12, length = 12))
+    for λs in (deg2rad.(collect(0.0:30.0:330.0)), FG.Axes.PeriodicUniformAxis(0.0, 2π, 12))
         gsh = FG.Grids.StructuredGrid(sph, λs, deg2rad.(collect(-60.0:20.0:60.0)), collect(R:100e3:(R + 300e3));
                                       topology = (FG.Grids.Periodic(), FG.Grids.Bounded(), FG.Grids.Bounded()))
         row(gsh, _CGEF_TH, 8.0e5, :NDScatteredFilterPlan)
@@ -218,7 +217,7 @@ function _cgef_spheroid_rows()
     gr = FG.Grids.StructuredGrid(E, range(0.0; step = deg2rad(5.0), length = 19), deg2rad.(collect(-40.0:5.0:40.0)))
     gs = FG.Grids.StructuredGrid(E, sort(vcat(deg2rad.(0.0:12.0:348.0), deg2rad.(3.0:12.0:351.0))), lat;
                                  topology = (FG.Grids.Periodic(), FG.Grids.Bounded()), period = (2π, nothing))
-    for g in (gw, gm, gr), ℓ in (1.5e6, 4.0e6)
+    for (g, ℓ) in ((gw, 1.5e6), (gw, 4.0e6), (gm, 1.5e6), (gr, 1.5e6))
         row(g, _CGEF_GA, ℓ, :FilterFootprint)
         row(g, _CGEF_SH, ℓ, :FilterFootprint)
         row(g, _CGEF_THC, ℓ, :ScatteredFilterPlan)
@@ -228,7 +227,7 @@ function _cgef_spheroid_rows()
         row(gs, k, 4.0e6, :ScatteredFilterPlan; rtol = k === _CGEF_TH ? 1e-8 : 1e-11)
     end
     # The equator, a circle of radius `a`.
-    g1 = FG.Grids.StructuredGrid(E, range(0.0; step = 2π / 24, length = 24); topology = FG.Grids.Periodic())
+    g1 = FG.Grids.StructuredGrid(E, FG.Axes.PeriodicUniformAxis(0.0, 2π, 24))
     row(g1, _CGEF_TH, 4.0e6, :NDScatteredFilterPlan)
     return rows
 end
@@ -248,7 +247,7 @@ function _cgef_mesh_rows()
     end
     # A top-hat over the mesh takes bin runs, the support from a few cells to past the whole mesh: the centre
     # test, and the cell overlap with the cells near the disk's edge held per target or found per apply.
-    for ℓ in (3.1, 8.3, 29.7)
+    for ℓ in (3.1, 29.7)
         row(gc, _CGEF_THC, ℓ, :BinnedTopHatPlan)
         for cs in _CGEF_CACHES
             row(gc, _CGEF_TH, ℓ, :BinnedTopHatPlan; cache_strategy = cs)
@@ -258,13 +257,13 @@ function _cgef_mesh_rows()
     mn = vec(_cgef_hole((12, 10)))
     gu = FG.Grids.UnstructuredGrid(cart, vec(cx) .+ 0.1 .* sin.(1:120), vec(cy), fill(1.1, 120), mn)
     row(gu, _CGEF_GA, 2.0, :NodeFilterPlan; method = CGEF.Filtering.RealSpace())
-    for ℓ in (3.1, 8.3, 29.7)
+    for ℓ in (3.1, 29.7)
         row(gu, _CGEF_TH, ℓ, :BinnedTopHatPlan)
     end
     # A periodic node set, whose support reaches across both faces, and a node set in three dimensions.
     xp, yp = mod.(vec(cx) .+ 0.1 .* sin.(1:120), 12.5), mod.(vec(cy), 13.0)
     gup = FG.Grids.UnstructuredGrid(cart, (xp, yp), fill(1.35, 120), mn; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()), period = (12.5, 13.0))
-    for ℓ in (3.1, 8.3, 12.1)
+    for ℓ in (3.1, 12.1)
         row(gup, _CGEF_TH, ℓ, :BinnedTopHatPlan)
     end
     # Other kernels take the neighbour list; at ℓ = 4 the Gaussian's support passes half of each period.

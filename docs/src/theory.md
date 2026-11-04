@@ -309,6 +309,20 @@ otherwise. `spectrum_maps = SpectrumMaps()` keeps the local spectrum `Ẽ(x, k_�
 [`Filtering.plan_filter_sweep`](@ref)`(…; scale_rates = ScaleRates())` builds a real-space family's rate plans
 with it, for a sweep repeated over timesteps.
 
+### The high-pass spectrum
+
+`pass = HighPass()` ([`Diagnostics.AbstractFilterPass`](@ref)) on `cumulative_energy`, `filtering_spectrum` and the
+`coarse_grain` family takes both of the residual `u′_ℓ = u − ū_ℓ` (Zhao & Aluie 2025, eq. 6):
+
+```
+E′(ℓ) = ½ ⟨|u′_ℓ|²⟩ ,     E′(k_ℓ) = −dE′/dk_ℓ = −(ℓ²/L) ⟨u′_ℓ · ∂_ℓ ū_ℓ⟩     (their eq. 18).
+```
+
+The residual's spectrum is weighted by `|1 − Ĝ|²` where the low-pass one is weighted by `|Ĝ|²`, so a kernel with
+`p` vanishing moments recovers `k^{−α}` for `α < 2p + 3`: `k⁻⁵` for `TopHatKernel` and `GaussianKernel`, against
+the low-pass ceiling of `k⁻³`. Every route above (exact or differenced `∂_ℓū`, slopes, maps) serves both passes from
+the same derivatives; `LowPass()` is the default.
+
 ## Decompositions
 
 ### Leonard / Cross / Reynolds — `tau_decomposition`

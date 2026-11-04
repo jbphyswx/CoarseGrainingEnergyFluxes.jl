@@ -496,15 +496,16 @@ function _nd_taps(
     return offsets, w
 end
 
-# `ZeroFill`'s mass past a bounded edge, added to the in-domain mass `den`: the continued lattice's, or under a
-# `CellOverlap` top-hat that reaches past an edge the support's measure in place of the sum.
-function _add_exterior_mass!(den, grid, kernel, scale)
-    exterior = _exterior_mass(grid, kernel, scale)
+# `ZeroFill`'s mass past a bounded edge, added to the in-domain mass `den`: the continued lattice's, built on
+# `execution`'s threads, or under a `CellOverlap` top-hat that reaches past an edge the support's measure in place of
+# the sum.
+function _add_exterior_mass!(den, grid, kernel, scale, execution)
+    exterior = _exterior_mass(grid, kernel, scale, execution)
     exterior === nothing || (den .+= exterior)
     return den
 end
 
-function _add_exterior_mass!(den, grid, kernel::Kernels.TopHatKernel{Kernels.CellOverlap}, scale)
+function _add_exterior_mass!(den, grid, kernel::Kernels.TopHatKernel{Kernels.CellOverlap}, scale, _)
     _full_support(grid, kernel, scale) && fill!(den, _support_measure(grid, kernel, scale, 1))
     return den
 end
@@ -514,6 +515,7 @@ function _build_footprint_nd(
     kernel::Kernels.AbstractFilterKernel,
     scale::T;
     mask_strategy::AbstractMaskStrategy = ZeroFill(),
+    execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.SerialBackend(),
     kwargs...,
 ) where {N, T<:AbstractFloat, G<:FlowGeometries.Geometry.CartesianGeometry{T}}
     # The caller's dispatch guarantees every coordinate axis is a `Range`.
@@ -530,10 +532,15 @@ function _build_footprint_nd(
     # only the active in-domain ones.
     massf = zerofill ? fill(one(T), dims) : T.(mask)
     den = zeros(T, dims)
-    for J in CartesianIndices(Base.tail(dims))
-        _nd_line_accumulate!(view(den, :, Tuple(J)...), massf, runs, Tuple(J), dims, periodic)
+    lines = CartesianIndices(Base.tail(dims))
+    _share_run(_build_share(execution), 1:length(lines)) do qs
+        for q in qs
+            J = Tuple(@inbounds lines[q])
+            _nd_line_accumulate!(view(den, :, J...), massf, runs, J, dims, periodic)
+        end
+        return nothing
     end
-    zerofill && _add_exterior_mass!(den, grid, kernel, scale)
+    zerofill && _add_exterior_mass!(den, grid, kernel, scale, execution)
     @inbounds for I in CartesianIndices(dims)
         den[I] = (zerofill || mask[I]) ? _inv_mass(den[I]) : zero(T)
     end

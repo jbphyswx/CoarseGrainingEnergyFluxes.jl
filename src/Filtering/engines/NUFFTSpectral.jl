@@ -33,13 +33,14 @@ The half of a nonuniform-FFT filter plan the filter scale does not reach: the tr
 node set (and one over a trailing batch of `nb` fields when planned for it), the box periods, the
 mode count per direction, the quadrature weights, the mask, the grid's topology, the distance every image
 of a point lies beyond the other points (`Inf` with no bounded direction), the execution backend whose
-memory holds them, the points this process transforms (`nothing` for all), and `i k_d` along each
-direction of the mode array. A transform holds the working state of its own execution, so a concurrent
-driver needs its own grid plan per worker.
+memory holds them, the points this process transforms (`nothing` for all), `i k_d` along each
+direction of the mode array, and the integer frequency at each index of each mode axis. A transform holds
+the working state of its own execution, so a concurrent driver needs its own grid plan per worker.
 """
 struct NUFFTGridPlan{
     T<:AbstractFloat, D, P, PB, VT<:AbstractVector{T}, MK, TP<:NTuple{D,FlowGeometries.Grids.AbstractTopology},
     B<:ComputationalBackends.AbstractExecutionBackend, O, IK<:NTuple{D,AbstractArray{Complex{T}}},
+    FR<:NTuple{D,AbstractVector{Int}},
 } <: AbstractGridPlan
     plan::P
     batched::PB          # the plan with `ntrans = nb`, or nothing
@@ -54,6 +55,7 @@ struct NUFFTGridPlan{
     own::O               # this process's points, or nothing for all of them
     npts::Int            # the grid's point count
     ik::IK               # `i k_d` laid along direction `d` of the mode array, in the plan's memory
+    freqs::FR            # `FlowTransformBindings.mode_frequencies(plan, d)` per direction, on the host
 end
 
 """
@@ -193,17 +195,17 @@ function _nufft_grid_plan(
     tp = FlowGeometries.Grids.topology(grid)
     owned = own === nothing ? nothing : _on_backend(execution, own)
     return FlowTransformBindings.plan_nufft(nufft, T, xb, nmodes; kw...) do plan
-        ik = ntuple(d -> _ik(plan, d, L[d], Val(D), execution), Val(D))
+        freqs = ntuple(d -> FlowTransformBindings.mode_frequencies(plan, d), Val(D))
+        ik = ntuple(d -> _ik(freqs[d], d, L[d], Val(D), execution), Val(D))
         _batched_nufft(nufft, T, xb, nmodes, kw, batch) do batched
-            k(NUFFTGridPlan(plan, batched, nb, L, counts, weights, mask, tp, held, execution, owned, npts, ik))
+            k(NUFFTGridPlan(plan, batched, nb, L, counts, weights, mask, tp, held, execution, owned, npts, ik, freqs))
         end
     end
 end
 
-# `i k_d = 2πi f / L_d` on the plan's modes along direction `d`, laid along that axis of the mode array, in
+# `i k_d = 2πi f / L_d` at the frequencies `f` of direction `d`, laid along that axis of the mode array, in
 # `execution`'s memory.
-function _ik(plan, d::Int, L::T, ::Val{D}, execution) where {T,D}
-    f = FlowTransformBindings.mode_frequencies(plan, d)
+function _ik(f::AbstractVector{Int}, d::Int, L::T, ::Val{D}, execution) where {T,D}
     ik = [complex(zero(T), T(2π) * T(fr) / L) for fr in f]
     return _on_backend(execution, reshape(ik, ntuple(e -> e == d ? length(f) : 1, Val(D))))
 end
@@ -258,8 +260,7 @@ end
 # `Ĝ(k, ℓ)` on the plan's modes, with the split-Nyquist weights, into a host array.
 function _nufft_transfer!(transfer::Array{T}, gp::NUFFTGridPlan{T,D}, kernel::Kernels.AbstractFilterKernel,
                           scale::T) where {T,D}
-    p = gp.plan
-    freqs = ntuple(d -> FlowTransformBindings.mode_frequencies(p, d), Val(D))
+    freqs = gp.freqs
     for I in CartesianIndices(transfer)
         k = ntuple(d -> T(2π) * freqs[d][I[d]] / gp.period[d], Val(D))
         w = prod(ntuple(d -> _edge_weight(T, freqs[d][I[d]], gp.counts[d]), Val(D)))

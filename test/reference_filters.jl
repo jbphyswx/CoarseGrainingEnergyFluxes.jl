@@ -411,7 +411,7 @@ end
 function _cgef_share_cases()
     cart = FG.Geometry.CartesianGeometry()
     sph = FG.Geometry.SphericalGeometry(6.371e6)
-    P = FG.Grids.Periodic()
+    pua = FG.Axes.PeriodicUniformAxis
     hole(sz) = (m = trues(sz); m[3:5, 2:3] .= false; m)
     xs = cumsum([0.0, 1.1, 0.8, 1.3, 0.9, 1.2, 0.7, 1.0, 1.1, 0.95, 1.05, 1.15, 0.85])
     th, ga, sh = CGEF.TopHatKernel(), CGEF.GaussianKernel(), CGEF.Kernels.SmoothHatKernel()
@@ -419,7 +419,7 @@ function _cgef_share_cases()
     px = [mod(0.618 * k * 11, 11.0) for k in 1:n]
     py = [mod(0.7548 * k * 9, 9.0) for k in 1:n]
     return (
-        (FG.Grids.StructuredGrid(cart, 0.0:1.0:15.0, 0.0:0.7:7.7; topology = (P, P)), sh, 1.5, (;)),
+        (FG.Grids.StructuredGrid(cart, pua(0.0, 16.0, 16), pua(0.0, 8.4, 12)), sh, 1.5, (;)),
         (FG.Grids.StructuredGrid(cart, 0.0:1.0:15.0, 0.0:0.7:4.9, hole((16, 8))), sh, 1.5, (;)),
         (FG.Grids.StructuredGrid(cart, xs, collect(0.0:0.7:4.9), hole((13, 8))), sh, 2.9,
          (; cache_strategy = CGEF.Filtering.AlwaysCache())),
@@ -431,7 +431,7 @@ function _cgef_share_cases()
          th, 2.0e6, (;)),
         (FG.Grids.StructuredGrid(cart, 0.0:1.0:23.0), th, 4.8, (;)),
         (FG.Grids.StructuredGrid(cart, xs), sh, 2.9, (; cache_strategy = CGEF.Filtering.AlwaysCache())),
-        (FG.Grids.StructuredGrid(cart, 0.0:1.0:5.0, 0.0:0.7:2.8, 0.0:0.9:2.7; topology = (P, P, P)), ga, 1.5, (;)),
+        (FG.Grids.StructuredGrid(cart, pua(0.0, 6.0, 6), pua(0.0, 3.5, 5), pua(0.0, 3.6, 4)), ga, 1.5, (;)),
         (FG.Grids.StructuredGrid(cart, 0.0:1.0:5.0, 0.0:0.7:2.8, 0.0:0.9:2.7, trues(6, 5, 4)), th, 2.9, (;)),
         (FG.Grids.UnstructuredGrid(cart, px, py, fill(0.9, n), [mod(k, 7) != 0 for k in 1:n]), ga, 2.0,
          (; method = CGEF.Filtering.RealSpace())),

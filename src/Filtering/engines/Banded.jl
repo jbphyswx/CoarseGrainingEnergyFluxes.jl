@@ -260,14 +260,15 @@ function _banded_build_invden(
 end
 
 # The `FilterFootprint` of a builder's per-tap lists `di, dj, w, ptr`. `exterior` is
-# [`_banded_build_invden`](@ref)'s.
+# [`_banded_build_invden`](@ref)'s, by default the lattice's mass past a bounded edge built on `execution`'s threads.
 function _banded_footprint(
     grid::FlowGeometries.Grids.StructuredGrid{T,G,2},
     di::AbstractVector{Int}, dj::AbstractVector{Int}, w::AbstractVector{T},
     ptr::AbstractVector{Int}, nbands::Int, strategy::AbstractMaskStrategy,
     kernel::Kernels.AbstractFilterKernel, scale::T;
+    execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.SerialBackend(),
     exterior::Union{Nothing,AbstractArray{T}} =
-        strategy isa ZeroFill ? _exterior_mass(grid, kernel, scale) : nothing,
+        strategy isa ZeroFill ? _exterior_mass(grid, kernel, scale, execution) : nothing,
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.AbstractGeometry{T}}
     Nx, Ny = FlowGeometries.Grids.size_tuple(grid)
     periodic_x = FlowGeometries.Grids.isperiodic(grid, 1)
@@ -342,11 +343,10 @@ function _structured_footprint(
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.AbstractGeometry{T}}
     Nx, Ny = FlowGeometries.Grids.size_tuple(grid)
     rad = Kernels.kernel_radius(kernel, scale, Val(2))
+    execution = get(kwargs, :execution, ComputationalBackends.SerialBackend())
     if !(G <: FlowGeometries.Geometry.CartesianGeometry{T})
         di, dj, w, ptr = _sphere_band_rows(grid, kernel, scale, rad)
-        execution = get(kwargs, :execution, ComputationalBackends.SerialBackend())
-        return _banded_footprint(grid, di, dj, w, ptr, Ny, mask_strategy, kernel, scale;
-                                 exterior = mask_strategy isa ZeroFill ? _exterior_mass(grid, kernel, scale, execution) : nothing)
+        return _banded_footprint(grid, di, dj, w, ptr, Ny, mask_strategy, kernel, scale; execution)
     end
 
     di = Int[]
@@ -372,10 +372,10 @@ function _structured_footprint(
             end
         end
         push!(ptr, length(di) + 1)
-        return _banded_footprint(grid, di, dj, w, ptr, 1, mask_strategy, kernel, scale)
+        return _banded_footprint(grid, di, dj, w, ptr, 1, mask_strategy, kernel, scale; execution)
     else
         _banded_cartesian_rows!(di, dj, w, ptr, grid, kernel, scale, rad)
-        return _banded_footprint(grid, di, dj, w, ptr, Ny, mask_strategy, kernel, scale)
+        return _banded_footprint(grid, di, dj, w, ptr, Ny, mask_strategy, kernel, scale; execution)
     end
 end
 

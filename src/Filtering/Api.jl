@@ -4,10 +4,10 @@
 
 """
     filter_field!(out, field, grid, kernel, scale; mask_strategy = ZeroFill(), filter_plan = nothing,
-                  execution = AutoBackend(), method = RealSpace(), transform = AutoSpectralBackend())
+                  execution = AutoBackend(), method = RealSpace(), transform = AutoSpectralBackend(), kwargs...)
 
 Filter a field on a grid using `kernel` at characteristic full width `scale` (ℓ), writing the
-result to `out` (returned).
+result to `out` (returned): `filter_apply!` of the [`plan_filter`](@ref) the keywords build.
 
 # Keyword Arguments
 - `mask_strategy::AbstractMaskStrategy=ZeroFill()`: how masked cells and a bounded edge enter the
@@ -18,11 +18,11 @@ result to `out` (returned).
   over the active in-domain cells of each window and zeroes masked cells, so a constant is reproduced
   next to a boundary and the kernel changes shape there.
 - `filter_plan::Union{Nothing,AbstractFilterPlan}=nothing`: a prebuilt [`plan_filter`](@ref) result,
-  reused across calls on the same grid, kernel and scale. When supplied, `mask_strategy`, `execution`,
-  `method` and `transform` are ignored.
+  reused across calls on the same grid, kernel and scale. When supplied, every other keyword is ignored.
 - `execution::AbstractExecutionBackend=AutoBackend()`: execution backend (SerialBackend,
   ThreadedBackend, GPUBackend, …).
-- `method`, `transform`: as for [`plan_filter`](@ref).
+- `method`, `transform` and every other keyword: as for [`plan_filter`](@ref), which raises on a keyword
+  the method does not take.
 
 For spherical grids the longitude footprint wraps only when the grid is periodic (`isperiodic`);
 distances use the great-circle (Haversine) metric.
@@ -46,10 +46,11 @@ function filter_field!(
     execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(),
     method::AbstractFilterMethod = RealSpace(),
     transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
+    kwargs...,
 ) where {T<:AbstractFloat}
     plan = filter_plan === nothing ?
         plan_filter(grid, kernel, scale; mask_strategy = mask_strategy, execution = execution, method = method,
-                    transform = transform) : filter_plan
+                    transform = transform, kwargs...) : filter_plan
     return filter_apply!(out, field, plan)
 end
 
@@ -65,10 +66,11 @@ function filter_field!(
     execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(),
     method::AbstractFilterMethod = RealSpace(),
     transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
+    kwargs...,
 ) where {T<:AbstractFloat}
     plan = filter_plan === nothing ?
         plan_filter(grid, kernel, scale; mask_strategy = mask_strategy, execution = execution, method = method,
-                    transform = transform) : filter_plan
+                    transform = transform, kwargs...) : filter_plan
     for k in axes(field, 3)
         filter_apply!(view(out, :, :, k), view(field, :, :, k), plan)
     end

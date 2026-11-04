@@ -7,7 +7,9 @@ Test.@testset "JET: every engine's plan and apply, and the flux" begin
         targets = (CGEF, CGEF.Kernels, CGEF.Filtering, CGEF.Derivatives, CGEF.Diagnostics, CGEF.Pipeline, CGEF.Geometry,
                    map(n -> Base.get_extension(CGEF, n), _CGEF_EXTENSIONS)...)
         ser = CGEF.ComputationalBackends.SerialBackend()
-        for r in (_cgef_cartesian_rows()..., _cgef_spherical_rows()..., _cgef_spheroid_rows()..., _cgef_mesh_rows()...),
+        # Inference reads types alone: one row of each grid, kernel, keyword and engine type.
+        rows = [_cgef_cartesian_rows()..., _cgef_spherical_rows()..., _cgef_spheroid_rows()..., _cgef_mesh_rows()...]
+        for r in unique(r -> (typeof(r.grid), typeof(r.kernel), typeof(r.kw), r.engine), rows),
             s in (CGEF.Filtering.ZeroFill(), CGEF.Filtering.Deformable())
             f = _cgef_field(size(FG.Grids.mask(r.grid)))
             p = CGEF.Filtering.plan_filter(r.grid, r.kernel, r.ℓ; execution = ser, mask_strategy = s, r.kw...)
@@ -51,8 +53,8 @@ Test.@testset "JET: every engine's plan and apply, and the flux" begin
 
         # The flux by the filter's series, on an FFT plan and by the sphere's spin transforms with a held workspace,
         # and a held sweep of one engine taking the exact filtering spectrum from its held rate parts.
-        P = FG.Grids.Periodic()
-        gp = FG.Grids.StructuredGrid(geo, x, x; topology = (P, P))
+        xp = FG.Axes.PeriodicUniformAxis(0.0, 21e3, 21)
+        gp = FG.Grids.StructuredGrid(geo, xp, xp)
         scales = [3000.0, 5000.0]
         for k in (CGEF.GaussianKernel(), CGEF.TopHatKernel())
             sp = CGEF.Filtering.plan_filter(gp, k, 5000.0; method = CGEF.Filtering.Spectral(), execution = ser)

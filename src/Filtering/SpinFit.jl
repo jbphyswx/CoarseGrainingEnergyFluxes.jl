@@ -20,7 +20,8 @@ spin_weights(tr::RingSpinTransforms) = vec(tr.w)
 
 What a [`LeastSquares`](@ref) analysis holds over a spin transforms' arrays: `√w` laid out as the field, a field
 and a coefficient array of scratch, the unit transfer, FlowTransformBindings' LSMR workspace, the stopping
-rule, and the worst outcome of the fits it has run.
+rule, the worst outcome of the fits it has run (`converged == false` with no iterations before the first), and
+whether it has run one.
 """
 struct SpinFit{T<:AbstractFloat, W<:AbstractArray{T}, F<:AbstractArray, C<:AbstractArray, G<:AbstractVector{T}, WS}
     sqrtw::W
@@ -30,7 +31,8 @@ struct SpinFit{T<:AbstractFloat, W<:AbstractArray{T}, F<:AbstractArray, C<:Abstr
     ws::WS
     rtol::T
     maxiter::Int
-    status::Base.RefValue{AnalysisStatus{T}}
+    status::Base.RefValue{FlowTransformBindings.SolverResult{T}}
+    fitted::Base.RefValue{Bool}
 end
 
 # The synthesis `A` and the quadrature `Aᴴ W` of the transforms `tr` at spin `s`, as an LSMR operator on one
@@ -72,7 +74,7 @@ function SpinFit(tr::AbstractSpinTransforms, a::LeastSquares)
     ws = FlowTransformBindings.LSMRWorkspace(_SpinFitOperator(tr, nothing, 0))
     unit = fill!(spin_transfer_buffer(tr), one(T))
     return SpinFit(sqrt.(w), _zeroed(spin_field(tr)), _zeroed(spin_coefficients(tr)), unit, ws, rtol, a.maxiter,
-                   Base.RefValue(_exact_status(T)))
+                   Base.RefValue(_unsolved_status(T)), Base.RefValue(false))
 end
 
 """
@@ -86,7 +88,9 @@ spin_fit!(C, F, tr::AbstractSpinTransforms, ::Nothing, s::Int) = spin_analyze!(C
 
 function spin_fit!(C, F, tr::AbstractSpinTransforms, fit::SpinFit{T}, s::Int) where {T}
     r = FlowTransformBindings.lsmr!(C, _SpinFitOperator(tr, fit, s), F, fit.ws; maxiter = fit.maxiter, rtol = fit.rtol)
-    fit.status[] = _combine_status(fit.status[], AnalysisStatus{T}((r.converged, r.iterations, T(r.residual))))
+    outcome = FlowTransformBindings.SolverResult{T}(r.converged, r.iterations, T(r.residual))
+    fit.status[] = fit.fitted[] ? _combine_status(fit.status[], outcome) : outcome
+    fit.fitted[] = true
     return C
 end
 

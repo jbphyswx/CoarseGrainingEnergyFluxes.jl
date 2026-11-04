@@ -15,9 +15,10 @@ N = 80
 Nz = 6                                              # e.g. 6 levels of a multi-level model
 dx = 1_000.0
 geom = FG.Geometry.CartesianGeometry()
-xs = 0.0:dx:(N - 1) * dx   # a range: a uniform axis, which the translation-invariant engines take
-# Periodic, as the synthetic field below is; a 2D grid, z being a separate array axis.
-grid = FG.Grids.StructuredGrid(geom, xs, xs; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+# Periodic, as the synthetic field below is: N equal cells around the period, which the translation-invariant
+# engines take. A 2D grid, z being a separate array axis.
+xs = FG.Axes.PeriodicUniformAxis(0.0, N * dx, N)
+grid = FG.Grids.StructuredGrid(geom, xs, xs)
 
 # A flow whose eddy amplitude decays with z (surface-intensified, as in a typical boundary-forced
 # geophysical flow).

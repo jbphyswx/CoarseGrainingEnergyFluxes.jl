@@ -64,7 +64,6 @@ end
 
 plan_strategy(plan::NodeSetPlan) = plan_strategy(plan.inner)
 plan_execution(plan::NodeSetPlan) = plan.grid_plan.execution
-analysis_status(plan::NodeSetPlan) = analysis_status(plan.inner)
 
 Base.show(io::IO, plan::NodeSetPlan) =
     print(io, "NodeSetPlan(", plan.grid_plan.ncells, " cells, ", length(plan.scratch.field), " nodes, ",
@@ -223,7 +222,8 @@ spectral_grid_plan(
 
 @noinline _no_spectral_backend(::SpectralBackends.AbstractFFTSpectralBackend, grid) = throw(ArgumentError(
     "FFT spectral filtering samples each direction at equal steps, which a grid states in its axis " *
-    "types (`FlowGeometries.Grids.spacing_trait`); this $(nameof(typeof(grid))) is not two uniform " *
+    "types (`FlowGeometries.Grids.spacing_trait`): a bounded direction on a range, a periodic one on a " *
+    "`FlowGeometries.Axes.PeriodicUniformAxis`. This $(nameof(typeof(grid))) is not two such " *
     "directions. Filter it over its cells with `transform = AutoSpectralBackend()` and a " *
     "nonuniform FFT: $(_NUFFT_LIBRARIES_HINT).",
 ))

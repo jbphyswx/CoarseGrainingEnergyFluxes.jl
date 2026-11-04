@@ -67,6 +67,8 @@ function _cgef_dev_cartesian()
     return FG.Grids.StructuredGrid(_CGEF_CART, xs, xs, m)
 end
 
+# A longitude range declared periodic: the ring transforms take their dense longitude sums, which a device with no
+# FFT runs.
 function _cgef_dev_sphere()
     m = trues(36, 13)
     m[10:14, 5:8] .= false

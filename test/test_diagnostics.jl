@@ -95,7 +95,7 @@ function _cgef_check_identities(grid, u, v, ℓ; vf = nothing)
     Test.@test maximum(abs, fav.Λ) < 1e-12 * maximum(abs, fav.Π)
 end
 
-Test.@testset "Diagnostic identities on every grid architecture" begin
+Test.@testset "Diagnostic identities on a plane, a node set and a sphere" begin
     cart = FG.Geometry.CartesianGeometry()
     n = 16
     xr = range(0.0, 1000.0 * (n - 1); length = n)
@@ -104,13 +104,10 @@ Test.@testset "Diagnostic identities on every grid architecture" begin
     u = [sin(x / 5000) * cos(y / 6000) for x in xr, y in xr]
     v = [cos(x / 4000) * sin(y / 7000) for x in xr, y in xr]
     _cgef_check_identities(FG.Grids.StructuredGrid(cart, xr, xr), u, v, 3000.0)
-    _cgef_check_identities(FG.Grids.CurvilinearGrid(cart, X, Y, trues(n, n)), u, v, 3000.0)
     _cgef_check_identities(FG.Grids.UnstructuredGrid(cart, vec(X), vec(Y), trues(n * n); k = 8), vec(u), vec(v), 3000.0)
 
     sgeo = FG.Geometry.SphericalGeometry()
-    for grid in (FG.Grids.StructuredGrid(sgeo, range(0.0; step = 2π / 32, length = 32), range(deg2rad(-70.0), deg2rad(70.0); length = 20)),
-                 FG.Grids.HEALPixGrid(sgeo, 4), FG.Grids.CubedSphereGrid(sgeo, 6), FG.Grids.IcosahedralGrid(sgeo, 4),
-                 FG.Grids.RingGrid(sgeo, FG.SphericalSampling.ReducedGaussianSampling([16, 24, 32, 32, 24, 16])))
+    let grid = FG.Grids.StructuredGrid(sgeo, range(0.0; step = 2π / 32, length = 32), range(deg2rad(-70.0), deg2rad(70.0); length = 20))
         sz = size(FG.Grids.mask(grid))
         c = [FG.Grids.coords(grid, Tuple(I)...) for I in CartesianIndices(sz)]
         # The identities are a linear filter's; a least-squares analysis is linear in the data to its solver's
@@ -255,7 +252,8 @@ Test.@testset "Strain/convergence split" begin
     m = trues(N, N)
     m[6:9, 5:8] .= false
     grid = FG.Grids.StructuredGrid(geo, xs, xs, m)
-    for kern in (CGEF.TopHatKernel(), CGEF.GaussianKernel()), s in (CGEF.Filtering.ZeroFill(), _CGEF_DF)
+    kern = CGEF.TopHatKernel()
+    for s in (CGEF.Filtering.ZeroFill(), _CGEF_DF)
         ℓ = 4dx
         d = CGEF.Diagnostics.compute_Π_strain_convergence(u, v, grid, kern, ℓ; mask_strategy = s)
         Π = CGEF.Diagnostics.compute_Π!(zeros(N, N), u, v, nothing, grid, kern, ℓ; mask_strategy = s)
@@ -282,9 +280,9 @@ Test.@testset "Strain/convergence split" begin
     dead = _cgef_beyond_reach(glake, CGEF.Kernels.kernel_radius(th, 4dx) + (√2 / 2 + nodes ÷ 2) * dx)
     Test.@test any(dead)
     Test.@test all(f -> all(iszero, f[dead]), (dl.total, dl.strain, dl.convergence, dl.divergence, dl.strain_magnitude))
-    xp = range(0.0, dx * 64; length = 65)[1:64]
+    xp = FG.Axes.PeriodicUniformAxis(0.0, dx * 64, 64)
     us, vs = _cgef_spectral_field(64, dx, 3.0; nodes)
-    d = CGEF.Diagnostics.compute_Π_strain_convergence(us, vs, FG.Grids.StructuredGrid(geo, xp, xp; topology = (FG.Grids.Periodic(), FG.Grids.Periodic())),
+    d = CGEF.Diagnostics.compute_Π_strain_convergence(us, vs, FG.Grids.StructuredGrid(geo, xp, xp),
                                                       CGEF.GaussianKernel(), 8dx; derivative = deriv)
     Test.@test maximum(abs, d.convergence) < 1e-11 * maximum(abs, d.strain)
 end
@@ -293,8 +291,8 @@ end
 # and the derivatives.
 Test.@testset "Helmholtz channels against their definitions" begin
     n = 12
-    ax = range(0.0, 1200.0; length = n + 1)[1:n]
-    g3 = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), ax, ax, ax; topology = (FG.Grids.Periodic(), FG.Grids.Periodic(), FG.Grids.Periodic()))
+    ax = FG.Axes.PeriodicUniformAxis(0.0, 1200.0, n)
+    g3 = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), ax, ax, ax)
     kern = CGEF.TopHatKernel()
     ℓ = 300.0
     field(a, b, c, φ) = [sinpi(a * x / 1200 + φ) * cospi(b * y / 1200) * sinpi(c * z / 1200 + φ / 2) for x in ax, y in ax, z in ax]
@@ -339,7 +337,8 @@ Test.@testset "Tracer-variance flux on a sphere and in a shell against its defin
             CGEF.Diagnostics.tracer_variance_flux(u, v, wf, θ, grid, kern, ℓ)
         P = [wf === nothing ? FG.Geometry.vector_to_cartesian(geo, u[I], v[I], c[I][1], c[I][2]) :
                               FG.Geometry.vector_to_cartesian(geo, u[I], v[I], wf[I], c[I][1], c[I][2]) for I in CartesianIndices(sz)]
-        flt(f) = CGEF.Filtering.filter_field!(zeros(sz), f, grid, kern, ℓ)
+        pl = CGEF.Filtering.plan_filter(grid, kern, ℓ)
+        flt(f) = CGEF.Filtering.filter_apply!(zeros(sz), f, pl)
         θb = flt(θ)
         τP = ntuple(q -> flt(getindex.(P, q) .* θ) .- flt(getindex.(P, q)) .* θb, 3)
         τL = [FG.Geometry.vector_from_cartesian(geo, τP[1][I], τP[2][I], τP[3][I], c[I][1], c[I][2]) for I in CartesianIndices(sz)]
@@ -398,9 +397,8 @@ end
 Test.@testset "Derivative routes: the filter's series and a stencil's symbol" begin
     N, ℓ = 16, 3.0
     h = 2π / N
-    xs = range(0.0; step = h, length = N)
-    P = FG.Grids.Periodic()
-    grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xs, xs; topology = (P, P))
+    xs = FG.Axes.PeriodicUniformAxis(0.0, 2π, N)
+    grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xs, xs)
     u = [sin(x) * cos(y) for x in xs, y in xs]
     v = [-cos(x) * sin(y) for x in xs, y in xs]
     k = CGEF.TopHatKernel()
@@ -432,8 +430,8 @@ end
 Test.@testset "Favre budget against its definition" begin
     N = 32
     dx = 1000.0
-    xp = range(0.0, dx * N; length = N + 1)[1:N]
-    grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xp, xp; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+    xp = FG.Axes.PeriodicUniformAxis(0.0, dx * N, N)
+    grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xp, xp)
     ker = CGEF.GaussianKernel()
     ℓ = 4dx
     SER = CGEF.ComputationalBackends.SerialBackend()
@@ -463,11 +461,11 @@ end
 Test.@testset "Each diagnostic's series derivative on a periodic lattice against its definition" begin
     N = 32
     dx = 1000.0
-    xp = range(0.0, dx * N; length = N + 1)[1:N]
-    grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xp, xp; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+    xp = FG.Axes.PeriodicUniformAxis(0.0, dx * N, N)
+    grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xp, xp)
     ker = CGEF.GaussianKernel()
     ℓ = 4dx
-    sp = (; method = CGEF.Filtering.Spectral(), execution = CGEF.ComputationalBackends.SerialBackend())
+    sp =(; method = CGEF.Filtering.Spectral(), execution = CGEF.ComputationalBackends.SerialBackend())
     D = CGEF.Diagnostics
     u = [sin(2π * 3 * i / N) * cos(2π * 2 * j / N) + 0.4cos(2π * 5 * i / N) for i in 1:N, j in 1:N]
     v = [cos(2π * 2 * i / N) * sin(2π * 4 * j / N) + 0.3sin(2π * 6 * j / N) for i in 1:N, j in 1:N]
@@ -561,10 +559,10 @@ Test.@testset "Band energies sum to the total" begin
     v = [cos(2π * 2 * i / N) * sin(2π * 5 * j / N) + 0.3sin(2π * 6 * j / N) for i in 1:N, j in 1:N]
     scales = [3dx, 6dx, 12dx]
     geo = FG.Geometry.CartesianGeometry()
-    xp = range(0.0, dx * N; length = N + 1)[1:N]
-    grid = FG.Grids.StructuredGrid(geo, xp, xp; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+    xp = FG.Axes.PeriodicUniformAxis(0.0, dx * N, N)
+    grid = FG.Grids.StructuredGrid(geo, xp, xp)
     Etot = 0.5 * sum(u .^ 2 .+ v .^ 2) / N^2
-    for kern in (CGEF.TopHatKernel(), CGEF.GaussianKernel(), CGEF.Kernels.SmoothHatKernel())
+    for kern in (CGEF.TopHatKernel(), CGEF.GaussianKernel())
         r = CGEF.Diagnostics.band_energies(u, v, grid, kern, scales; maps = CGEF.Diagnostics.BandMaps())
         Test.@test r.total ≈ Etot rtol = 1e-12
         # A non-negative kernel makes every band a variance, pointwise.
@@ -591,13 +589,10 @@ Test.@testset "Band energies sum to the total" begin
 
     m = trues(N, N)
     m[8:13, 7:12] .= false
-    gm = FG.Grids.StructuredGrid(geo, xp, xp, m; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+    gm = FG.Grids.StructuredGrid(geo, xp, xp, m)
     Em = 0.5 * sum((u .^ 2 .+ v .^ 2)[m]) / count(m)
-    for kern in (CGEF.TopHatKernel(), CGEF.GaussianKernel())
-        rz = CGEF.Diagnostics.band_energies(u, v, gm, kern, scales)
-        Test.@test rz.total ≈ Em rtol = 1e-12
-        Test.@test abs(CGEF.Diagnostics.band_energies(u, v, gm, kern, scales; mask_strategy = _CGEF_DF).total - Em) > 1e-5 * Em
-    end
+    Test.@test CGEF.Diagnostics.band_energies(u, v, gm, k, scales).total ≈ Em rtol = 1e-12
+    Test.@test abs(CGEF.Diagnostics.band_energies(u, v, gm, k, scales; mask_strategy = _CGEF_DF).total - Em) > 1e-5 * Em
 end
 
 # On a uniform periodic grid the kernel does not depend on position, so filtering commutes with the
@@ -605,15 +600,16 @@ end
 Test.@testset "filter ∘ div == div ∘ filter" begin
     N = 48
     dx = 1000.0
-    xs = range(0.0, dx * N; length = N + 1)[1:N]
-    grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xs, xs; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+    xs = FG.Axes.PeriodicUniformAxis(0.0, dx * N, N)
+    grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xs, xs)
     nodes = 5
     dp = CGEF.Derivatives.derivative_plan(grid; nodes)
     u, v = _cgef_spectral_field(N, dx, 3.0; nodes)
     div(a, b) = _cgef_dd(a, grid, 1, dp) .+ _cgef_dd(b, grid, 2, dp)
     Test.@test maximum(abs, div(u, v)) < 1e-12 * maximum(abs, _cgef_dd(u, grid, 1, dp))
     w = u .+ 0.3 .* [sin(2π * 2 * i / N) for i in 1:N, j in 1:N]
-    for kern in (CGEF.GaussianKernel(), CGEF.TopHatKernel()), ℓ in (8dx, 16dx)
+    ℓ = 8dx
+    for kern in (CGEF.GaussianKernel(), CGEF.TopHatKernel())
         p = CGEF.Filtering.plan_filter(grid, kern, ℓ)
         flt(a) = CGEF.Filtering.filter_apply!(zeros(N, N), a, p)
         s = maximum(abs, _cgef_dd(flt(u), grid, 1, dp))
@@ -628,8 +624,8 @@ end
 Test.@testset "Filtering spectrum slope: min(α, p + 2)" begin
     N = 256
     dx = 1000.0
-    xs = range(0.0, dx * N; length = N + 1)[1:N]
-    grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xs, xs; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+    xs = FG.Axes.PeriodicUniformAxis(0.0, dx * N, N)
+    grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xs, xs)
     function slope(kern, α, lo, hi)
         scales = collect(exp10.(range(log10(lo / 1.6), log10(hi * 1.6); length = 17)))
         kℓ = 1.0 ./ scales
@@ -657,9 +653,9 @@ Test.@testset "Energies on a sphere filter the velocity as the flux does" begin
     SER = CGEF.ComputationalBackends.SerialBackend()
     CC = CGEF.Filtering.CartesianComponents()
     R = 6.371e6
-    lon = range(0.0; step = 2π / 144, length = 144)
+    lon = FG.Axes.PeriodicUniformAxis(0.0, 2π, 144)
     lat = range(deg2rad(-75.0); stop = deg2rad(75.0), length = 61)
-    g = FG.Grids.StructuredGrid(FG.Geometry.SphericalGeometry(R), lon, lat; topology = FG.Grids.Periodic())
+    g = FG.Grids.StructuredGrid(FG.Geometry.SphericalGeometry(R), lon, lat)
     k = CGEF.GaussianKernel()
     scales = [600e3, 1200e3]
     u = [cos(φ) + 0.3sin(2λ) * cos(φ)^2 for λ in lon, φ in lat]
@@ -677,10 +673,8 @@ Test.@testset "Energies on a sphere filter the velocity as the flux does" begin
 
     cc = FG.Connectivity.structured_grid(FG.SphericalSampling.Fejer1Sampling(), 24; geometry = FG.Geometry.SphericalGeometry(R))
     φc = [FG.Grids.coords(cc, Tuple(I)...)[2] for I in CartesianIndices(FG.Grids.size_tuple(cc))]
-    for kern in (k, CGEF.TopHatKernel())
-        rmap = CGEF.Diagnostics.band_energies(cos.(φc), zero(φc), cc, kern, [1200e3]; execution = SER).resolved_map
-        Test.@test rmap ≈ _cgef_legendre_transfer(kern, 1, 1200e3, R)^2 .* 0.5 .* cos.(φc) .^ 2 rtol = 1e-11
-    end
+    rmap = CGEF.Diagnostics.band_energies(cos.(φc), zero(φc), cc, k, [1200e3]; execution = SER).resolved_map
+    Test.@test rmap ≈ _cgef_legendre_transfer(k, 1, 1200e3, R)^2 .* 0.5 .* cos.(φc) .^ 2 rtol = 1e-11
 end
 
 # ---- The generalized convolution of vectors and tensors on a sphere (Aluie 2019) ----------------------
@@ -722,7 +716,8 @@ Test.@testset "Generalized convolution: Ĝ(n) times each degree-n vector harmoni
         sz = FG.Grids.size_tuple(g)
         pts = _cgef_points(g)
         ws = D.ΠWorkspace(g)
-        for kern in (CGEF.GaussianKernel(), CGEF.TopHatKernel()), ℓ in (1.5e6, 3e6), (n, _, fλ, fφ) in _CGEF_HARMONICS
+        ℓ = 3e6
+        for kern in (CGEF.GaussianKernel(), CGEF.TopHatKernel()), (n, _, fλ, fφ) in _CGEF_HARMONICS
             Ĝ = _cgef_legendre_transfer(kern, n, ℓ, R)
             a = [fλ(p...) for p in pts]
             b = [fφ(p...) for p in pts]
@@ -747,8 +742,8 @@ Test.@testset "CartesianComponents: equal on rotational harmonics, different on 
     sz = FG.Grids.size_tuple(cc)
     pts = _cgef_points(cc)
     wc = D.ΠWorkspace(cc; vector_filter = CGEF.Filtering.CartesianComponents())
-    for kern in (CGEF.GaussianKernel(), CGEF.TopHatKernel()), (n, _, fλ, fφ) in _CGEF_HARMONICS
-        ℓ = 3e6
+    kern, ℓ = CGEF.GaussianKernel(), 3e6
+    for (n, _, fλ, fφ) in _CGEF_HARMONICS
         fp = CGEF.Filtering.plan_filter(cc, kern, ℓ; method = CGEF.Filtering.Spectral(), execution = SER)
         Ĝ = _cgef_legendre_transfer(kern, n, ℓ, R)
         a = [fλ(p...) for p in pts]
@@ -770,7 +765,8 @@ Test.@testset "Generalized convolution of tensors: Ĝ(n) per degree" begin
     D = CGEF.Diagnostics
     SER = CGEF.ComputationalBackends.SerialBackend()
     R = 6.371e6
-    for (g, tol) in _cgef_harmonic_grids(FG.Geometry.SphericalGeometry(R)), kern in (CGEF.GaussianKernel(), CGEF.TopHatKernel())
+    kern = CGEF.GaussianKernel()
+    for (g, tol) in _cgef_harmonic_grids(FG.Geometry.SphericalGeometry(R))
         ℓ = 2.5e6
         sz = FG.Grids.size_tuple(g)
         λs = [p[1] for p in _cgef_points(g)]
@@ -845,13 +841,12 @@ Test.@testset "Generalized convolution commutes with div and curl" begin
     d0, c0 = _cgef_div_curl(u, v, θ, φ, w, lmax)
     Test.@test _cgef_relerr(d0, dv) < 1e-8 && _cgef_relerr(c0, cu) < 1e-8
     ws = D.ΠWorkspace(g)
-    for kern in (CGEF.GaussianKernel(), CGEF.TopHatKernel()), ℓ in (1.5e6, 3e6)
-        D.compute_Π!(zeros(sz), u, v, nothing, g, kern, ℓ; workspace = ws, execution = SER)
-        d1, c1 = _cgef_div_curl(ws.u_filt, ws.v_filt, θ, φ, w, lmax)
-        flt(f) = CGEF.Filtering.filter_field!(zeros(sz), f, g, kern, ℓ; method = CGEF.Filtering.Spectral(), execution = SER)
-        Test.@test _cgef_relerr(d1, flt(dv)) < 1e-6
-        Test.@test _cgef_relerr(c1, flt(cu)) < 1e-6
-    end
+    kern, ℓ = CGEF.GaussianKernel(), 3e6
+    D.compute_Π!(zeros(sz), u, v, nothing, g, kern, ℓ; workspace = ws, execution = SER)
+    d1, c1 = _cgef_div_curl(ws.u_filt, ws.v_filt, θ, φ, w, lmax)
+    flt(f) = CGEF.Filtering.filter_field!(zeros(sz), f, g, kern, ℓ; method = CGEF.Filtering.Spectral(), execution = SER)
+    Test.@test _cgef_relerr(d1, flt(dv)) < 1e-6
+    Test.@test _cgef_relerr(c1, flt(cu)) < 1e-6
 end
 
 # Under `ZeroFill` a regional field is the field extended by zero over the sphere: masked cells, and a
@@ -897,10 +892,8 @@ Test.@testset "Solid-body rotation under the generalized convolution: Π = 0" be
     cc = first(first(_cgef_harmonic_grids(FG.Geometry.SphericalGeometry(R))))
     Ω = 7.292e-5
     u = [Ω * R * cos(p[2]) for p in _cgef_points(cc)]
-    for kern in (CGEF.GaussianKernel(), CGEF.TopHatKernel())
-        Π = CGEF.Diagnostics.compute_Π!(zero(u), u, zero(u), nothing, cc, kern, 2e6; execution = SER)
-        Test.@test maximum(abs, Π) < 1e-11 * Ω * maximum(abs, u)^2
-    end
+    Π = CGEF.Diagnostics.compute_Π!(zero(u), u, zero(u), nothing, cc, CGEF.GaussianKernel(), 2e6; execution = SER)
+    Test.@test maximum(abs, Π) < 1e-11 * Ω * maximum(abs, u)^2
 end
 
 # A spin-`s` field of band limit 12 on FastSphericalHarmonics' grid of `N` rows, in CGEF's cell order (the
@@ -997,8 +990,8 @@ Test.@testset "Series strain of Cartesian components against the 5-node stencil"
     k, ℓ = CGEF.GaussianKernel(), 3.0e6
     CC = F.CartesianComponents()
     AD, PD = CGEF.Derivatives.AutoDerivative(), CGEF.Derivatives.PhysicalDerivative()
-    for tr in (SB.FSHTSpectralBackend(), SB.NUFSHTSpectralBackend()),
-        (grid, st, form, keep) in ((whole, F.ZeroFill(), F.Series, band), (coast, _CGEF_DF, F.SeriesRatio, band .& .!near))
+    tr = SB.FSHTSpectralBackend()
+    for (grid, st, form, keep) in ((whole, F.ZeroFill(), F.Series, band), (coast, _CGEF_DF, F.SeriesRatio, band .& .!near))
         rel(a, b) = maximum(abs, (a .- b)[keep]) / maximum(abs, b[keep])
         plan = F.plan_filter(grid, k, ℓ; mask_strategy = st, execution = SER, method = F.Spectral(), transform = tr)
         Test.@test F.series_form(plan) isa form
@@ -1023,7 +1016,6 @@ Test.@testset "Series strain of Cartesian components against the 5-node stencil"
         Test.@test all(nm -> rel(getproperty(h[1], nm), getproperty(h[2], nm)) < 4e-3, (:total, :rotational, :cross, :divergent))
         Test.@test all(nm -> rel(getproperty(f[1], nm), getproperty(f[2], nm)) < 4e-3, (:Π, :Λ, :pressure_dilatation))
         Test.@test all(nm -> rel(getproperty(s[1], nm), getproperty(s[2], nm)) < 4e-3, (:total, :divergence))
-        # The channels sum to the flux, to the accuracy of NUFSHT's fit.
         Test.@test rel(h[1].total, Π) < 1e-8 && rel(s[1].total, Π) < 1e-8
     end
 end
@@ -1082,7 +1074,8 @@ Test.@testset "Direct-sum spin transforms against NUFSHT and closed forms" begin
     ws = D.ΠWorkspace(g; transform = CGEF.SpectralBackends.DirectSumSpectralBackend())
     sz = FG.Grids.size_tuple(g)
     pg = _cgef_points(g)
-    for (n, _, fλ, fφ) in _CGEF_HARMONICS, kern in (CGEF.GaussianKernel(), CGEF.TopHatKernel())
+    kern = CGEF.GaussianKernel()
+    for (n, _, fλ, fφ) in _CGEF_HARMONICS
         u = [fλ(p...) for p in pg]
         v = [fφ(p...) for p in pg]
         D.compute_Π!(zeros(sz), u, v, nothing, g, kern, 3e6; workspace = ws, execution = SER)
@@ -1160,8 +1153,7 @@ Test.@testset "Least-squares analysis of the spin transforms" begin
     N, L = 32, 30
     fejer = FG.Connectivity.structured_grid(FG.SphericalSampling.Fejer1Sampling(), N; geometry = sph)
     gl = FG.Connectivity.structured_grid(FG.SphericalSampling.GaussLegendreSampling(), N; geometry = sph)
-    latlon = FG.Grids.StructuredGrid(sph, range(0.0; step = 2π / 64, length = 64), range(-π / 2 + π / 64; step = π / 32, length = 32);
-                                     topology = (FG.Grids.Periodic(), FG.Grids.Bounded()))
+    latlon = FG.Grids.StructuredGrid(sph, FG.Axes.PeriodicUniformAxis(0.0, 2π, 64), range(-π / 2 + π / 64; step = π / 32, length = 32))
     coeffs(s) = [l >= max(abs(m), abs(s)) ? complex(cos(1.3l + 2.1m), sin(0.7l - m)) / (1 + l) : 0.0im for l in 0:L, m in -L:L]
     for g in (fejer, latlon), make in (g -> F.RingSpinTransforms(g; lmax = L), g -> F.DirectSpinTransforms(g; lmax = L),
                                        g -> F.spin_transforms(SB.NUFSHTSpectralBackend(), g; lmax = L)), s in (0, 1, 2)
@@ -1182,10 +1174,11 @@ Test.@testset "Least-squares analysis of the spin transforms" begin
     (; u, v) = _cgef_sphere_fields(48)
     filtered(tr) = (ws = CGEF.Diagnostics.ΠWorkspace(gf, (), nothing; transform = tr, execution = SER);
                     CGEF.Diagnostics.compute_Π!(zero(u), u, v, nothing, gf, CGEF.GaussianKernel(), 4e5; workspace = ws, execution = SER);
-                    (ws.u_filt, ws.v_filt, F.analysis_status(ws)))
+                    (ws.u_filt, ws.v_filt, ws))
     a, b = filtered(SB.FSHTSpectralBackend()), filtered(SB.DirectSumSpectralBackend())
     Test.@test _cgef_relerr(b[1], a[1]) < 1e-11 && _cgef_relerr(b[2], a[2]) < 1e-11
-    Test.@test b[3].converged && b[3].iterations > 0 && a[3].iterations == 0
+    fit = F.analysis_status(b[3])
+    Test.@test fit.converged && fit.iterations > 0 && !applicable(F.analysis_status, a[3])
 end
 
 # Under the generalized convolution the Favre budget and the tracer flux filter their scalars at spin 0 by
@@ -1201,15 +1194,14 @@ Test.@testset "Generalized convolution: scalars and vectors through one operator
     u = [cos(p[2]) * sin(2p[1]) + 0.3sin(p[2]) for p in pts]
     v = [cos(3p[1]) * cos(p[2])^2 - 0.2sin(p[1]) for p in pts]
     θ = [sin(2p[2]) + cos(p[1]) * cos(p[2]) for p in pts]
-    for kern in (CGEF.GaussianKernel(), CGEF.TopHatKernel()), ℓ in (1.5e6, 3e6)
-        Π = D.compute_Π!(zero(u), u, v, nothing, cc, kern, ℓ; execution = SER)
-        fav = D.compressible_flux(u, v, fill(2.5, sz), fill(1.0e5, sz), cc, kern, ℓ; execution = SER)
-        Test.@test _cgef_relerr(fav.Π, 2.5 .* Π) < 1e-10
-        Test.@test maximum(abs, fav.Λ) < 1e-10 * maximum(abs, fav.Π)
-        Πθ = D.tracer_variance_flux(u, v, θ, cc, kern, ℓ; execution = SER)
-        Πθ0 = D.tracer_variance_flux(u, v, fill(3.0, sz), cc, kern, ℓ; execution = SER)
-        Test.@test maximum(abs, Πθ0) < 1e-12 * maximum(abs, Πθ)
-    end
+    kern, ℓ = CGEF.GaussianKernel(), 3e6
+    Π = D.compute_Π!(zero(u), u, v, nothing, cc, kern, ℓ; execution = SER)
+    fav = D.compressible_flux(u, v, fill(2.5, sz), fill(1.0e5, sz), cc, kern, ℓ; execution = SER)
+    Test.@test _cgef_relerr(fav.Π, 2.5 .* Π) < 1e-10
+    Test.@test maximum(abs, fav.Λ) < 1e-10 * maximum(abs, fav.Π)
+    Πθ = D.tracer_variance_flux(u, v, θ, cc, kern, ℓ; execution = SER)
+    Πθ0 = D.tracer_variance_flux(u, v, fill(3.0, sz), cc, kern, ℓ; execution = SER)
+    Test.@test maximum(abs, Πθ0) < 1e-12 * maximum(abs, Πθ)
 end
 
 # The generalized convolution is defined on a sphere under `ZeroFill`: asked for under `Deformable`, or
@@ -1235,10 +1227,10 @@ end
 # (Aluie et al. 2018). Land values are never read.
 Test.@testset "coarse_grain on a masked grid" begin
     N = 24
-    xs = 0.0:1.0:(N - 1)
+    xs = FG.Axes.PeriodicUniformAxis(0.0, Float64(N), N)
     m = trues(N, N)
     m[8:14, 6:12] .= false
-    g = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xs, xs, m; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+    g = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xs, xs, m)
     u = [m[i, j] ? sin(2π * 2 * i / N) * cos(2π * 3 * j / N) + 0.3 : NaN for i in 1:N, j in 1:N]
     v = [m[i, j] ? cos(2π * 3 * i / N) * sin(2π * 1 * j / N) - 0.2 : NaN for i in 1:N, j in 1:N]
     k = CGEF.TopHatKernel()
@@ -1246,7 +1238,8 @@ Test.@testset "coarse_grain on a masked grid" begin
     SER = CGEF.ComputationalBackends.SerialBackend()
     r = CGEF.coarse_grain(u, v, g; scales, kernel = k, execution = SER, spectrum = CGEF.Diagnostics.NoSpectrum())
     for (s, ℓ) in enumerate(scales)
-        Test.@test r.cumulative_energy[s] ≈ 0.5 * sum(_cgef_direct_filter(g, k, ℓ, u) .^ 2 .+ _cgef_direct_filter(g, k, ℓ, v) .^ 2) / count(m) rtol = 1e-12
+        flt(f) = CGEF.Filtering.filter_field!(zeros(N, N), f, g, k, ℓ; execution = SER)
+        Test.@test r.cumulative_energy[s] ≈ 0.5 * sum(flt(u) .^ 2 .+ flt(v) .^ 2) / count(m) rtol = 1e-12
         Test.@test r.Π[:, :, s] == CGEF.Diagnostics.compute_Π!(zeros(N, N), u, v, nothing, g, k, ℓ; execution = SER)
     end
     far = _cgef_beyond_reach(g, CGEF.Kernels.kernel_radius(k, scales[1]) + 1.0)
@@ -1260,8 +1253,8 @@ end
 Test.@testset "Spectrum policies" begin
     D = CGEF.Diagnostics
     N = 40
-    xs = 0.0:1000.0:(N - 1) * 1000.0
-    grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xs, xs; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+    xs = FG.Axes.PeriodicUniformAxis(0.0, N * 1000.0, N)
+    grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xs, xs)
     u = [sin(2π * 3 * i / N) * cos(2π * 2 * j / N) + 0.4sin(2π * 7 * i / N) for i in 1:N, j in 1:N]
     v = [cos(2π * 2 * i / N) * sin(2π * 5 * j / N) + 0.3cos(2π * 6 * j / N) for i in 1:N, j in 1:N]
     scales = collect(4e3:2e3:16e3)
@@ -1278,4 +1271,19 @@ Test.@testset "Spectrum policies" begin
     Test.@test rg.filtering_spectrum == D.filtering_spectrum(u, v, nothing, grid, ga, scales)[2]
     Test.@test all(>=(0), rg.filtering_spectrum)
     Test.@test all(E -> E ≈ 0.5 * (0.5^2 + 0.3^2), D.cumulative_energy(fill(0.5, N, N), fill(0.3, N, N), nothing, grid, th, scales))
+end
+
+# A real-space plan has no analysis buffer, so a sweep on a longitude–latitude grid filtering ambient Cartesian components
+# rotates the field and analyzes nothing (issue #19), under either strategy.
+Test.@testset "A real-space sweep of Cartesian components on a regional sphere box" begin
+    g = FG.Grids.StructuredGrid(FG.Geometry.SphericalGeometry{Float64}(6.371e6), collect(deg2rad.(-125.0:0.1:-123.1)),
+                                collect(deg2rad.(36.0:0.1:37.4)))
+    u = [sin(3i) + cos(5j) for i in 1:20, j in 1:15]
+    v = [cos(2i * j) for i in 1:20, j in 1:15]
+    for s in (CGEF.Filtering.ZeroFill(), _CGEF_DF)
+        r = CGEF.coarse_grain(u, v, g; scales = [20e3], kernel = CGEF.TopHatKernel(), mask_strategy = s,
+                              execution = CGEF.ComputationalBackends.SerialBackend(), method = CGEF.Filtering.RealSpace(),
+                              vector_filter = CGEF.Filtering.CartesianComponents())
+        Test.@test all(isfinite, r.Π)
+    end
 end

@@ -122,8 +122,8 @@ evaluates it is chosen from the grid and kernel:
 | scattered per-point footprint | a nonuniform axis 1, a curvilinear mesh, a spheroid's centre-test top-hat; `HighOrderKernel` corrected per point | `O(N·wx·wy)`, optional neighbour cache |
 | N-dimensional footprint | 1-D and true 3-D grids the separable and prefix-sum engines do not take; on a spherical or spheroidal shell of uniform longitude, a ring or a regional span, one weight table per latitude row and level, shifted along longitude | `O(N·∏ w_d)`, optional neighbour cache |
 | binned prefix-sum top-hat | `TopHatKernel` over Cartesian points, a node set or a curvilinear mesh: points binned about one spacing wide, per line of bins a scan of the bin totals; under `CellOverlap` a mesh's rim cells by polygon overlap | `O(N·(r/h)^{D−1})`, exact |
-| nonuniform-FFT kernel sum | a kernel with a transfer cutoff (`GaussianKernel`) over Cartesian points, where it costs fewer operations than the neighbour list or the list exceeds the cache budget | `O(N log N)`, to the transform's tolerance |
-| node CSR gather | any flat-cell layout: a node set, its list read from the point bins where Cartesian and from chord bins on a sphere, or a ring/cubed-sphere/healpix/icosahedral/Yin–Yang pixelization; a list past the cache budget raises before it is built | `O(N·⟨neighbours⟩)` |
+| nonuniform-FFT kernel sum | a kernel with a transfer cutoff (`GaussianKernel`) over Cartesian points, where it costs fewer operations than the neighbour list | `O(N log N)`, to the transform's tolerance |
+| node CSR gather | any flat-cell layout: a node set, its list read from the point bins where Cartesian and from chord bins on a sphere, or a ring/cubed-sphere/healpix/icosahedral/Yin–Yang pixelization | `O(N·⟨neighbours⟩)` |
 
 `plan_filter(…; engine)` names an engine ([`Filtering.AbstractEngine`](@ref)); the default `AutoEngine()` takes
 the one above, or a transform below where it costs fewer operations. A node set's list is built and held in a
@@ -153,7 +153,8 @@ of the prefix sums, and `2.5 n log₂ n` per real transform of length `n`.
   correction. For a fixed pair of latitudes the great-circle weight depends on the longitude offset
   alone, so each latitude band is a convolution along longitude, over the banded engine's taps and
   weights. It is worth most near the poles, where the direct engine's longitude window widens as
-  `1/cos φ` and a transform's cost does not.
+  `1/cos φ` and a transform's cost does not. A `TopHatKernel` keeps the prefix sums, whose tables hold a
+  few numbers per pair of rows a support spans where the transform holds a longitude spectrum per pair.
 
 Both agree with the direct sum to round-off. A kernel a few cells wide costs less as a direct sum and
 keeps it, and a device, Distributed or MPI plan takes the direct engines. `check_setup` names the engine
@@ -280,13 +281,21 @@ An engine's state changes at three different rates, and each piece is built once
 returns a `FilterPlanFamily`: one grid plan and one scratch, shared by a vector of per-scale plans.
 The family indexes and iterates like that vector, so it is accepted wherever per-scale plans are.
 
+A plan on `ThreadedBackend()` builds its tables on the threads: neighbour lists, window masses, the binned
+top-hat's edge fractions, the prefix-sum top-hat's cut cells, the zonal transform's rows and the high-order
+corrections divide their targets or rows among them, each target's entries written by one thread in the serial order, so the tables equal a serial
+build's. A family builds its scales in turn, each on the threads.
+
 Scratch is the only part mutated during an apply. A driver that runs applies concurrently —
-`filter_slices!`, the batch pipeline drivers, Distributed/MPI ranks — must therefore give each worker
-its own family; grid and scale plans are freely shared.
+`filter_slices!`, the batch pipeline drivers — gives each worker `Filtering.worker_copy(family)`: the grid
+plan and every scale's tables shared, one fresh scratch set where the scales shared one. `W` workers hold one
+set of tables and `W` sets of scratch, and `Filtering.worker_copy` of a `ΠWorkspace` or `EnergyWorkspace`
+shares its transform tables and grid copies alike. The batch drivers build the tables once and copy them per worker.
 
 Two spectral backends narrow that: `FastSphericalHarmonics`' `SphPlanCache` is a memo table its
 transform populates on first use, and a NUFFT or NUFSHT plan carries the working state of its own
-execution. Those grid plans are written during an apply, so they too go one per worker.
+execution. Those grid plans are written during an apply, so a worker's copy plans them anew over the same
+nodes. Distributed and MPI ranks build their own plans.
 
 ## Plan reuse & workspace pre-allocation
 

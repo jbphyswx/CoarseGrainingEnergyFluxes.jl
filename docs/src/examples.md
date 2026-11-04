@@ -547,8 +547,8 @@ using FlowGeometries: FlowGeometries as FG
 using FFTW: FFTW                       # uniform Cartesian
 N = 128; dx = 1.0
 geom = FG.Geometry.CartesianGeometry()
-x = range(0.0; step = dx, length = N)
-grid = FG.Grids.StructuredGrid(geom, x, x; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+x = FG.Axes.PeriodicUniformAxis(0.0, N * dx, N)     # periodic: N equal cells around the period
+grid = FG.Grids.StructuredGrid(geom, x, x)
 
 out = zeros(N, N)
 CGEF.Filtering.filter_field!(out, u, grid, CGEF.GaussianKernel(), 4.0; method = CGEF.Filtering.Spectral())

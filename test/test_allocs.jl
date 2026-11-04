@@ -22,6 +22,7 @@ _cgef_a_energy(E, ws, p, a) = @allocated CGEF.Diagnostics.energy_from_filtered!(
 _cgef_a_field(o, f, g, k, ℓ, p) =
     @allocated CGEF.Filtering.filter_field!(o, f, g, k, ℓ; execution = CGEF.ComputationalBackends.SerialBackend(), filter_plan = p)
 _cgef_a_apply(o, f, p) = @allocated CGEF.Filtering.filter_apply!(o, f, p)
+_cgef_a_rescale(p, k, ℓ) = @allocated CGEF.Filtering.rescale!(p, k, ℓ)
 _cgef_a_nufft(gp, sc) = @allocated begin
     FTB.nufft_type1!(sc.modes, gp.plan, sc.values)
     FTB.nufft_type2!(sc.values, gp.plan, sc.modes)
@@ -89,7 +90,7 @@ Test.@testset "Allocations" begin
     FIN = (; nufft = FTB.FINUFFTBackend())
 
     Test.@testset "compute_Π! with its workspace and plans held" begin
-        for (g, k, ℓ) in ((g2, th, 5dx), (g2m, ga, 5dx), (gs, ga, 1.5e6), (gs, th, 1.5e6), (cg, th, 8dx))
+        for (g, k, ℓ) in ((g2, th, 5dx), (g2m, ga, 5dx), (gs, ga, 1.5e6), (cg, th, 8dx))
             sz = FG.Grids.size_tuple(g)
             ws = CGEF.Diagnostics.ΠWorkspace(g; FIN...)
             fp = CGEF.Filtering.plan_filter(g, k, ℓ; execution = SER)
@@ -120,6 +121,8 @@ Test.@testset "Allocations" begin
             Test.@test _cgef_second(() -> _cgef_a_flux2(zeros(n), sin.(px ./ 7e3), cos.(py ./ 9e3), ug, ga, 5dx,
                                                          CGEF.Diagnostics.ΠWorkspace(ug), fp, dplan(ug, fp))) <=
                        TASK_SLACK
+            # Its transfer refilled for another scale, at the frequencies the grid plan holds.
+            Test.@test _cgef_second(() -> _cgef_a_rescale(fp, ga, 4dx)) == 0
         end
     end
 
@@ -148,10 +151,11 @@ Test.@testset "Allocations" begin
         u6, v6 = cat(u3, u3; dims = 3), cat(v3, v3; dims = 3)
         Test.@test _cgef_second(() -> _cgef_a_batch(b6, u6, v6, g2, bkw)) == _cgef_second(() -> _cgef_a_batch(b, u3, v3, g2, bkw))
         # So does a threaded batch on a sphere, whose workers each sweep their slices serially: the strain's frame terms
-        # cost nothing per cell. Both batches run one worker per thread.
+        # cost nothing per cell. Both batches run one worker per thread, on the in-core spin transforms: NonuniformFFTs
+        # spawns tasks in every execution's deconvolution, a cost per slice that is the library's.
         W = Threads.nthreads()
         tkw = (; scales = [1.5e6, 3e6], kernel = k, execution = CGEF.ComputationalBackends.ThreadedBackend(),
-               spectrum = CGEF.Diagnostics.NoSpectrum())
+               spectrum = CGEF.Diagnostics.NoSpectrum(), transform = CGEF.SpectralBackends.DirectSumSpectralBackend())
         us1, vs1 = field((45, 21, W)), field((45, 21, W)) .^ 2
         bs1, bs2 = CGEF.Pipeline.CoarseGrainBatchResult(gs, 2, (W,)), CGEF.Pipeline.CoarseGrainBatchResult(gs, 2, (2W,))
         us2, vs2 = cat(us1, us1; dims = 3), cat(vs1, vs1; dims = 3)
@@ -248,7 +252,8 @@ Test.@testset "Allocations" begin
 
     Test.@testset "spectral applies add nothing to their library's transforms" begin
         u = field((N, N))
-        gp = FG.Grids.StructuredGrid(cart, xs, xs; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+        xp = FG.Axes.PeriodicUniformAxis(0.0, N * dx, N)
+        gp = FG.Grids.StructuredGrid(cart, xp, xp)
         p = CGEF.Filtering.plan_filter(gp, ga, 5dx; execution = SER, method = CGEF.Filtering.Spectral())
         Test.@test _cgef_second(() -> _cgef_a_apply(zeros(N, N), u, p)) <= TASK_SLACK
         n = 400

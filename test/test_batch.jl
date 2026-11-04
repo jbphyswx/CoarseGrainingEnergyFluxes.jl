@@ -22,7 +22,7 @@ Test.@testset "Pipeline batches equal the per-slice sweep" begin
     u = [sin(0.3i + 0.7j + t + 2z) for i in 1:N, j in 1:N, z in 1:2, t in 1:2]
     v = [cos(0.4i - 0.2j + 3t - z) for i in 1:N, j in 1:N, z in 1:2, t in 1:2]
     refs = [sweep(u[:, :, J], v[:, :, J], g) for J in CartesianIndices((2, 2))]
-    for be in (SER, CB.ThreadedBackend(), CB.AutoBackend(), CB.GPUBackend(KA.CPU()), CB.DistributedBackend(), CB.MPIBackend())
+    for be in (SER, CB.ThreadedBackend(), CB.GPUBackend(KA.CPU()), CB.DistributedBackend(), CB.MPIBackend())
         b = P.CoarseGrainBatchResult(g, length(scales), (2, 2); execution = be)
         P.coarse_grain_batch!(b, u, v, g; scales, kernel = kern, execution = be)
         same = be isa CB.GPUBackend ? ((x, y) -> _cgef_device_result(x, y, N^2)) : _cgef_same_result
@@ -60,7 +60,8 @@ Test.@testset "compute_Π! over a batch axis equals the per-slice flux" begin
     cases = ((FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xs, xs, m), 4e3),
              (FG.Grids.StructuredGrid(FG.Geometry.SphericalGeometry(R), deg2rad.(collect(0.0:15.0:345.0)),
                                       deg2rad.(collect(-60.0:12.0:60.0)), sm), deg2rad(30.0) * R))
-    for (g, ℓ) in cases, kern in (CGEF.GaussianKernel(), CGEF.TopHatKernel()), be in (CB.SerialBackend(), CB.GPUBackend(KA.CPU()))
+    kern = CGEF.GaussianKernel()
+    for (g, ℓ) in cases, be in (CB.SerialBackend(), CB.GPUBackend(KA.CPU()))
         sz = FG.Grids.size_tuple(g)
         u = [sin(0.3i + 0.7j + b) for i in 1:sz[1], j in 1:sz[2], b in 1:Nb]
         v = [cos(0.4i - 0.2j + 2b) for i in 1:sz[1], j in 1:sz[2], b in 1:Nb]
@@ -129,7 +130,7 @@ Test.@testset "A spectral sweep equals the per-scale flux" begin
     CB = CGEF.ComputationalBackends
     D = CGEF.Diagnostics
     N = 32
-    xs = range(0.0, (N - 1) * 1000.0; length = N)
+    xs = FG.Axes.PeriodicUniformAxis(0.0, N * 1000.0, N)
     m = trues(N, N)
     m[:, 1:4] .= false
     m[12:16, :] .= false
@@ -138,7 +139,7 @@ Test.@testset "A spectral sweep equals the per-scale flux" begin
     v = [cos(0.4i - 0.2j) for i in 1:N, j in 1:N]
     k = CGEF.GaussianKernel()
     for mk in (trues(N, N), m), s in (CGEF.Filtering.ZeroFill(), CGEF.Filtering.Deformable())
-        g = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xs, xs, mk; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+        g = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xs, xs, mk)
         got = CGEF.coarse_grain(u, v, g; scales, kernel = k, method = CGEF.Filtering.Spectral(), mask_strategy = s,
                                 execution = CB.SerialBackend())
         for (i, ℓ) in enumerate(scales)

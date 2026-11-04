@@ -49,16 +49,17 @@ A `NUSHTplan` holds buffers every transform overwrites, so two tasks may not exe
 concurrently; a concurrent driver needs its own grid plan per worker. The colatitudes, longitudes and NUFFT
 library `plan` was built on serve the spin-1 plan of a series gradient (`Filtering.series_gradient`).
 """
-struct NUFSHTGridPlan{P, T<:AbstractFloat, M, CM, BP, OP, BOP, W, B<:CGEF.ComputationalBackends.AbstractExecutionBackend, O, ND, NF,
-                      AN<:Union{CGEF.Filtering.Quadrature,CGEF.Filtering.LeastSquares}} <:
+struct NUFSHTGridPlan{AN<:Union{CGEF.Filtering.Quadrature,CGEF.Filtering.LeastSquares}, P, T<:AbstractFloat, M, CM, MF,
+                      BP, OP, BOP, W, B<:CGEF.ComputationalBackends.AbstractExecutionBackend, O, ND, NF} <:
        CGEF.Filtering.AbstractGridPlan
+    analysis::AN
     plan::P
     radius::T
     mask::M          # the grid's mask over this process's nodes, or nothing on a grid whose mask is `AllActive`
     C_mask::CM       # the mask's coefficients, or nothing when unmasked
-    # The outcome of the analysis of the mask's 0/1 values, which `Deformable`'s `filter(mask)` is synthesized
-    # from; exact on an unmasked grid and under the quadrature.
-    mask_fit::CGEF.Filtering.AnalysisStatus{T}
+    # The outcome of the fit of the mask's 0/1 values, which `Deformable`'s `filter(mask)` is synthesized from;
+    # nothing on an unmasked grid and under the quadrature.
+    mask_fit::MF
     npts::Int        # the grid's node count
     batched::BP      # a `NUSHTplan` with `ntrans = nb`, or nothing
     op::OP           # `plan` weighted by `weights`, or nothing under `DistributedBackend`
@@ -68,7 +69,6 @@ struct NUFSHTGridPlan{P, T<:AbstractFloat, M, CM, BP, OP, BOP, W, B<:CGEF.Comput
     own::O           # this process's nodes, or nothing for all of them
     nodes::ND        # (θ, φ) as `plan` was built on them
     nufft::NF
-    analysis::AN
 end
 
 """
@@ -79,14 +79,14 @@ coefficients, the least-squares workspace, the synthesis of this process's nodes
 of them, and the last fit's outcome; and the same set for the batched plan, so an apply allocates nothing.
 One per concurrent worker.
 """
-struct NUFSHTScratch{T<:AbstractFloat, SV<:AbstractVector{T}, CA<:AbstractArray, W, LO, BT} <:
+struct NUFSHTScratch{T<:AbstractFloat, SV<:AbstractVector{T}, CA<:AbstractArray, W, LO, BT, ST} <:
        CGEF.Filtering.AbstractFilterScratch
     masked_input::SV   # unused when mask === nothing
     coeffs::CA
     ws::W              # FTB.LSMRWorkspace, or nothing where NUFSHT's workers hold theirs
     local_out::LO      # this process's synthesized values, or nothing when it holds every node
     batched::BT        # (; masked_input, coeffs, ws, local_out) for the batched plan, or nothing
-    status::Base.RefValue{CGEF.Filtering.AnalysisStatus{T}}
+    status::ST         # a `Base.RefValue{FTB.SolverResult{T}}` under the fit, nothing under the quadrature
 end
 
 """
@@ -108,8 +108,21 @@ end
 
 CGEF.Filtering.plan_strategy(plan::NUFSHTFilterPlan) = plan.strategy
 CGEF.Filtering.plan_execution(plan::NUFSHTFilterPlan) = plan.grid_plan.execution
-CGEF.Filtering.analysis_status(plan::NUFSHTFilterPlan) =
-    CGEF.Filtering._combine_status(plan.grid_plan.mask_fit, plan.scratch.status[])
+
+const _FittingPlan = NUFSHTFilterPlan{T,<:NUFSHTGridPlan{<:CGEF.Filtering.LeastSquares}} where {T}
+
+CGEF.Filtering.analysis_status(plan::_FittingPlan) = _with_mask_fit(plan.grid_plan.mask_fit, plan.scratch.status[])
+CGEF.Filtering.analysis_status(plan::CGEF.Filtering.NodeSetPlan{<:_FittingPlan}) =
+    CGEF.Filtering.analysis_status(plan.inner)
+
+_with_mask_fit(::Nothing, s::FTB.SolverResult) = s
+_with_mask_fit(m::FTB.SolverResult{T}, s::FTB.SolverResult{T}) where {T} = CGEF.Filtering._combine_status(m, s)
+
+# The outcome a scratch holds for `analysis`, before its first fit; and its record of a fit.
+_status_ref(::CGEF.Filtering.Quadrature, ::Type{T}) where {T} = nothing
+_status_ref(::CGEF.Filtering.LeastSquares, ::Type{T}) where {T} = Base.RefValue(CGEF.Filtering._unsolved_status(T))
+_record!(::Nothing, ::Nothing) = nothing
+_record!(r::Base.RefValue{S}, s::S) where {S<:FTB.SolverResult} = (r[] = s; nothing)
 
 # The fit cannot resolve a relative residual finer than the transform it is built on.
 _fit_rtol(tol, ::Type{T}) where {T<:AbstractFloat} = max(T(10 * tol), sqrt(eps(T)))
@@ -131,18 +144,18 @@ _quadrature!(C, f, plan, w, ::CGEF.ComputationalBackends.AbstractExecutionBacken
 _quadrature!(C, f, plan, w, b::CGEF.ComputationalBackends.AbstractMPIBackend) =
     NUFSHT.nusht_analyze!(C, f, plan, b; weights = w)
 
-# The coefficients of `f` into `C` by `analysis`, and the outcome; a fit that stops short reports with the
-# coefficients it reached.
+# The coefficients of `f` into `C` by `analysis`, and the fit's outcome (`nothing` for the quadrature); a fit that
+# stops short reports with the coefficients it reached.
 function _analysis!(C, f, plan, op, w, ws, backend, ::CGEF.Filtering.Quadrature)
     _quadrature!(C, f, plan, w, backend)
-    return C, CGEF.Filtering._exact_status(real(eltype(C)))
+    return C, nothing
 end
 
 function _analysis!(C, f, plan, op, w, ws, backend, a::CGEF.Filtering.LeastSquares)
     T = real(eltype(C))
     rtol = a.rtol === nothing ? _fit_rtol(plan.tol, T) : T(a.rtol)
     _, iters, rel, converged = _solve!(C, f, plan, op, w, ws, rtol, a.maxiter, backend)
-    return C, CGEF.Filtering.AnalysisStatus{T}((converged, iters, T(rel)))
+    return C, FTB.SolverResult{T}(converged, iters, T(rel))
 end
 
 # This process's plan at `_library_threads(backend)` threads, or under `DistributedBackend` one whose
@@ -191,18 +204,18 @@ function _nufsht_grid_plan(
     mask = CGEF.Filtering._plan_mask(FlowGeometries.Grids.mask(grid), part, execution)
     C_mask, mask_fit = _mask_analysis(mask, nplan, op, w, execution, an)
     return NUFSHTGridPlan(
-        nplan, R, mask, C_mask, mask_fit, npts, bplan, op, bop, w, execution,
-        own === nothing ? nothing : CGEF.Filtering._on_backend(execution, own), (θ, φ), nufft, an,
+        an, nplan, R, mask, C_mask, mask_fit, npts, bplan, op, bop, w, execution,
+        own === nothing ? nothing : CGEF.Filtering._on_backend(execution, own), (θ, φ), nufft,
     )
 end
 
-# The mask's coefficients and their analysis's outcome; none on an unmasked grid.
-_mask_analysis(::Nothing, nplan, op, w, execution, _) = (nothing, CGEF.Filtering._exact_status(eltype(w)))
+# The mask's coefficients and their fit's outcome; neither on an unmasked grid.
+_mask_analysis(::Nothing, nplan, op, w, execution, _) = (nothing, nothing)
 _mask_analysis(mask, nplan, op, w, execution, an) =
     _analysis!(NUFSHT.allocate_coefficients(nplan), eltype(w).(mask), nplan, op, w, _workspace(nplan, execution, an),
                execution, an)
 
-function _nufsht_scratch(gp::NUFSHTGridPlan{P,T}) where {P, T<:AbstractFloat}
+function _nufsht_scratch(gp::NUFSHTGridPlan{AN,P,T}) where {AN, P, T<:AbstractFloat}
     bp = gp.batched
     n = gp.own === nothing ? gp.npts : length(gp.own)
     zs(dims...) = CGEF.Filtering._allocate(gp.execution, T, dims)
@@ -212,7 +225,7 @@ function _nufsht_scratch(gp::NUFSHTGridPlan{P,T}) where {P, T<:AbstractFloat}
         bp === nothing ? nothing :
             (masked_input = zs(n, bp.B), coeffs = NUFSHT.allocate_coefficients(bp),
              ws = _workspace(bp, gp.execution, gp.analysis), local_out = gp.own === nothing ? nothing : zs(n, bp.B)),
-        Base.RefValue(CGEF.Filtering._exact_status(T)),
+        _status_ref(gp.analysis, T),
     )
 end
 
@@ -255,25 +268,28 @@ CGEF.Filtering._grid_plan(plan::NUFSHTFilterPlan) = plan.grid_plan
 CGEF.Filtering._with_grid_plan(plan::NUFSHTFilterPlan, gp::NUFSHTGridPlan) =
     NUFSHTFilterPlan(gp, plan.filter, plan.invrenorm, plan.strategy, plan.scratch)
 
-function CGEF.Filtering._fresh_grid_plan(gp::NUFSHTGridPlan{P,T}) where {P,T}
+function CGEF.Filtering._fresh_grid_plan(gp::NUFSHTGridPlan{AN,P,T}) where {AN,P,T}
     θ, φ = gp.nodes
     L = gp.plan.lmax
     nplan = _make_plan(T, θ, φ, L, gp.execution; nufft = gp.nufft)::P
     bplan = _fresh_batched(gp.batched, T, θ, φ, L, gp)
     return NUFSHTGridPlan(
-        nplan, gp.radius, gp.mask, gp.C_mask, gp.mask_fit, gp.npts, bplan, _weighted_op(nplan, gp.weights, gp.execution),
+        gp.analysis, nplan, gp.radius, gp.mask, gp.C_mask, gp.mask_fit, gp.npts, bplan,
+        _weighted_op(nplan, gp.weights, gp.execution),
         bplan === nothing ? nothing : _weighted_op(bplan, gp.weights, gp.execution), gp.weights, gp.execution, gp.own,
-        gp.nodes, gp.nufft, gp.analysis,
+        gp.nodes, gp.nufft,
     )
 end
 _fresh_batched(::Nothing, ::Type, _θ, _φ, _L, _gp) = nothing
 _fresh_batched(bp::B, ::Type{T}, θ, φ, L, gp) where {B,T} =
     _make_plan(T, θ, φ, L, gp.execution; ntrans = bp.B, nufft = gp.nufft)::B
 
-CGEF.Filtering._fresh(sc::NUFSHTScratch{T}) where {T} = NUFSHTScratch(
+CGEF.Filtering._fresh(sc::NUFSHTScratch) = NUFSHTScratch(
     similar(sc.masked_input), similar(sc.coeffs), _fresh_ws(sc.ws), CGEF.Filtering._fresh_buffer(sc.local_out),
-    _fresh_batch(sc.batched), Base.RefValue(CGEF.Filtering._exact_status(T)),
+    _fresh_batch(sc.batched), _fresh_status(sc.status),
 )
+_fresh_status(::Nothing) = nothing
+_fresh_status(::Base.RefValue{FTB.SolverResult{T}}) where {T} = Base.RefValue(CGEF.Filtering._unsolved_status(T))
 CGEF.Filtering._alike(a::S, b::S) where {S<:NUFSHTScratch} = size(a.coeffs) == size(b.coeffs)
 # An LSMR workspace holds its arrays alone.
 _fresh_ws(::Nothing) = nothing
@@ -328,8 +344,9 @@ function CGEF.Filtering.filter_analyze!(
 ) where {T<:AbstractFloat}
     gp, sc = plan.grid_plan, plan.scratch
     f = CGEF.Filtering._local(field, gp.own)
-    _, sc.status[] = _analysis!(Ĉ, _masked(sc.masked_input, f, gp.mask), gp.plan, gp.op, gp.weights, sc.ws, gp.execution,
-                                gp.analysis)
+    _, outcome = _analysis!(Ĉ, _masked(sc.masked_input, f, gp.mask), gp.plan, gp.op, gp.weights, sc.ws, gp.execution,
+                            gp.analysis)
+    _record!(sc.status, outcome)
     return Ĉ
 end
 
@@ -379,8 +396,9 @@ function CGEF.Filtering.filter_analyze!(
     gp = plan.grid_plan
     bp, p = _batch_parts(plan, field)
     f = CGEF.Filtering._local(field, gp.own)
-    _, plan.scratch.status[] = _analysis!(Ĉ, _masked(p.masked_input, f, gp.mask), bp, gp.batched_op, gp.weights, p.ws,
-                                          gp.execution, gp.analysis)
+    _, outcome = _analysis!(Ĉ, _masked(p.masked_input, f, gp.mask), bp, gp.batched_op, gp.weights, p.ws, gp.execution,
+                            gp.analysis)
+    _record!(plan.scratch.status, outcome)
     return Ĉ
 end
 

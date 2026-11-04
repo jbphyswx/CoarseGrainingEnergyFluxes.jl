@@ -755,7 +755,7 @@ function _padded_denominator(sp, grid::FlowGeometries.Grids.StructuredGrid{T,G,N
                                           convert(AbstractVector{T}, mf[d]), zerofill)
     end
     den = [prod(ntuple(d -> prof[d][I[d]], Val(N))) for I in CartesianIndices(FlowGeometries.Grids.size_tuple(grid))]
-    return CGEF.Filtering._on_backend(execution, den)
+    return CGEF.Filtering._resident(execution, den)
 end
 
 # ---------------------------------------------------------------------------
@@ -988,10 +988,10 @@ function _zonal_fft_footprint(
             end
         end
     end
-    Ŵ = CGEF.Filtering._on_backend(execution, cut ? _stack_modes(spectra, nb) : full)
+    Ŵ = CGEF.Filtering._resident(execution, cut ? _stack_modes(spectra, nb) : full)
 
     mask = _resident_mask(execution, FlowGeometries.Grids.mask(grid))
-    area = area_h === nothing ? nothing : CGEF.Filtering._on_backend(execution, area_h)
+    area = area_h === nothing ? nothing : CGEF.Filtering._resident(execution, area_h)
     bound = !all(FlowGeometries.Grids.mask(grid)) || CGEF.Filtering._reaches_exterior(grid, kernel, scale)
     fp = ZonalFFTFootprint(
         Ŵ, zs(T, Nx, Ny), dj_lim, area, bound, mask, mask_strategy,
@@ -1068,13 +1068,13 @@ _zonal_area(::FlowGeometries.Grids.StructuredGrid, ::CGEF.Kernels.TopHatKernel{C
 function _zonal_zerofill_mass!(den, src, fp::ZonalFFTFootprint{T}, grid, kernel, scale, _, execution) where {T}
     _zonal_accumulate!(den, src, fp, size(den, 2))
     exterior = CGEF.Filtering._exterior_mass(grid, kernel, scale, execution)
-    exterior === nothing || (den .+= CGEF.Filtering._on_backend(execution, exterior))
+    exterior === nothing || (den .+= CGEF.Filtering._resident(execution, exterior))
     return den
 end
 
 # Each row's whole support mass, the continued lattice included.
 _zonal_zerofill_mass!(den, _, ::ZonalFFTFootprint{T}, _, ::CGEF.Kernels.HighOrderKernel, _, mass, execution) where {T} =
-    den .= reshape(CGEF.Filtering._on_backend(execution, mass), 1, size(den, 2))
+    den .= reshape(CGEF.Filtering._resident(execution, mass), 1, size(den, 2))
 
 # The cap's measure where a window leaves the grid, which the overlap weights past the edge complete.
 function _zonal_zerofill_mass!(den, src, fp::ZonalFFTFootprint{T}, grid,
@@ -1082,7 +1082,7 @@ function _zonal_zerofill_mass!(den, src, fp::ZonalFFTFootprint{T}, grid,
     Ny = size(den, 2)
     CGEF.Filtering._full_support(grid, kernel, scale) || return _zonal_accumulate!(den, src, fp, Ny)
     m = T[CGEF.Filtering._support_measure(grid, kernel, scale, j) for j in 1:Ny]
-    return den .= reshape(CGEF.Filtering._on_backend(execution, m), 1, Ny)
+    return den .= reshape(CGEF.Filtering._resident(execution, m), 1, Ny)
 end
 
 # `1/den` where a target is filtered: everywhere under `ZeroFill` or without a mask, on the active cells

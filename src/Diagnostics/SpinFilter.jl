@@ -158,15 +158,15 @@ function _spin_analyze!(C, sf::SpinFilter, s::Int, masked::Bool, value::V) where
     return Filtering.spin_fit!(C, _host_field!(sf), sf.transforms, sf.fit, s)
 end
 
-"""
-    analysis_status(sf::SpinFilter) -> (; converged, iterations, residual)
+const _FittingSpin = SpinFilter{<:Any,<:Filtering.SpinFit}
 
-The worst outcome of the least-squares fits the filter has run since it was built, `(true, 0, 0)` for a filter
-whose analysis is the quadrature or an exact transform.
 """
-Filtering.analysis_status(sf::SpinFilter) = _fit_status(sf.fit, sf.radius)
-_fit_status(fit::Filtering.SpinFit, _) = Filtering.analysis_status(fit)
-_fit_status(::Nothing, ::T) where {T} = Filtering._exact_status(T)
+    analysis_status(sf::SpinFilter) -> FlowTransformBindings.SolverResult
+
+The worst outcome of the least-squares fits the filter has run since it was built. A filter whose analysis is the
+quadrature or an exact transform fits nothing and has no method.
+"""
+Filtering.analysis_status(sf::_FittingSpin) = Filtering.analysis_status(sf.fit)
 
 # Into the filter's field, the spin-`s` field whose degree-`n` coefficients are `Ĝ(n)` times those of `C`,
 # `Ĝ` the scale's transfer or another per-degree factor.

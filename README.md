@@ -336,10 +336,9 @@ a given configuration takes.
 | `HighOrderKernel` | sphere of uniform longitude, any latitude axis | banded footprint, one correction per latitude row | `O(N · wx · wy)` |
 | any | everything else (curvilinear meshes, a nonuniform axis 1) | bounded per-point window (optionally cached, see `AbstractCacheStrategy`); a `HighOrderKernel` corrected per point | `O(N · window)` |
 
-The per-point engine stores each point's neighbour list when it fits the cache budget, a quarter of the
-memory available to the process by default and shared by every scale of a `plan_filter_sweep`;
-otherwise it recomputes the list on every apply. A node set's neighbour list past that budget raises before
-it is allocated. `plan_filter(…; engine)` names an engine (`Filtering.AbstractEngine`), and the smooth
+The per-point engine stores each point's neighbour list (`cache_strategy = AlwaysCache()`, the default), as
+runs of consecutive cells, and recomputes it on every apply under `NeverCache()`. `plan_filter(…; engine)`
+names an engine (`Filtering.AbstractEngine`), and the smooth
 kernels' footprints end where the weight falls to `Kernels.truncation_tol(T)` of its peak, `1e-10` or
 `8 eps(T)` where the element type resolves less.
 
@@ -351,7 +350,7 @@ multiply-add per tap of a direct sum or separable pass, a few per band of the pr
 | Engine | Applies to | Cost |
 |--------|-----------|------|
 | padded FFT of the sampled kernel | uniform Cartesian, 1D/2D/3D, any kernel | `O(N log N)` |
-| zonal FFT along longitude | sphere of uniform longitude (a ring, or a regional box zero-padded along longitude), radial kernel or `HighOrderKernel` with one correction per latitude row — for a fixed pair of latitudes the weight depends on the longitude offset alone, so each band is a convolution along longitude | `O(N·(log Nλ + w_φ))` |
+| zonal FFT along longitude | sphere of uniform longitude (a ring, or a regional box zero-padded along longitude), a radial kernel other than the top-hat (whose prefix sums hold far smaller tables) or `HighOrderKernel` with one correction per latitude row — for a fixed pair of latitudes the weight depends on the longitude offset alone, so each band is a convolution along longitude | `O(N·(log Nλ + w_φ))` |
 
 Each samples the weights the engine it replaces sums — a separable kernel's per-axis tables, a radial
 kernel's ball or the banded engine's rows — and agrees with it to round-off; a device, Distributed or
@@ -380,7 +379,9 @@ end
 A `FilterPlanFamily` is an `AbstractVector` of the per-scale plans, accepted anywhere a vector of
 plans is. `coarse_grain` builds one internally for a one-shot sweep; `coarse_grain!` takes a prebuilt
 one, along with the result and workspace to write through. One family may not be applied from several
-tasks at once — the scratch is shared — so give each concurrent worker its own.
+tasks at once, since the scratch is shared: `Filtering.worker_copy(family)` gives a concurrent worker the
+same tables with its own scratch, and the batch drivers (`coarse_grain_batch!`, `coarse_grain_profile!`)
+build the tables once and hand each worker a copy.
 
 ### Derivatives and the filtering spectrum
 

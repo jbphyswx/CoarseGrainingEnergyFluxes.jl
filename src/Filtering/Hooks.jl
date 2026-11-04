@@ -91,8 +91,19 @@ _allocate(b::ComputationalBackends.AbstractMPIBackend, ::Type{T}, dims::Dims) wh
     _allocate(ComputationalBackends.local_backend(b), T, dims)
 _on_backend(backend::ComputationalBackends.AbstractExecutionBackend, x::AbstractArray) =
     copyto!(_allocate(backend, eltype(x), size(x)), Array(x))
+_on_backend(backend::ComputationalBackends.AbstractExecutionBackend, x::Array) =
+    copyto!(_allocate(backend, eltype(x), size(x)), x)
 _host_memory(::ComputationalBackends.AbstractExecutionBackend) = true
 _host_memory(b::ComputationalBackends.AbstractMPIBackend) = _host_memory(ComputationalBackends.local_backend(b))
+
+"""
+    _resident(backend, x) -> array
+
+The host array `x` in the memory `backend` runs in: `x` itself where that memory is the host's, a copy
+(`_on_backend`, see [`_allocate`](@ref)) elsewhere. The caller hands `x` over and holds no other reference to it.
+"""
+_resident(backend::ComputationalBackends.AbstractExecutionBackend, x::Array) =
+    _host_memory(backend) ? x : _on_backend(backend, x)
 
 """
     _owned(backend, n) -> Vector{Int} or nothing

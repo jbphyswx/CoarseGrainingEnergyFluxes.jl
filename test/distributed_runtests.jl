@@ -57,9 +57,9 @@ Test.@testset "Distributed FFT spectral filtering on $(Distributed.nworkers()) w
     hole = trues(32, 24); hole[12:16, 9:12] .= false
     f = [sin(0.4xi) * cos(0.3yj) + 0.02xi for xi in x, yj in y]
     F = cat(f, f .^ 2; dims = 3)
-    P, B = FG.Grids.Periodic(), FG.Grids.Bounded()
-    for (topology, mask) in (((P, P), trues(32, 24)), ((B, B), hole), ((P, B), hole)), st in STRATEGIES
-        grid = FG.Grids.StructuredGrid(geom, x, y, mask; topology)
+    xp, yp = FG.Axes.PeriodicUniformAxis(0.0, 32.0, 32), FG.Axes.PeriodicUniformAxis(0.0, 16.8, 24)
+    for ((ax, ay), mask) in (((xp, yp), trues(32, 24)), ((x, y), hole), ((xp, y), hole)), st in STRATEGIES
+        grid = FG.Grids.StructuredGrid(geom, ax, ay, mask)
         pd = distributed_matches_serial(grid, f, F, [4.0, 6.0], 1e-12; mask_strategy = st)
         Test.@test pd.grid_plan.workers == Distributed.workers()
     end

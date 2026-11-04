@@ -92,9 +92,12 @@ function _cgef_rate_matches(grid, kernel, ℓ, s; kw...)
 end
 
 Test.@testset "A real-space plan's ℓ∂_ℓū against the central difference of its own output" begin
-    for r in (_cgef_cartesian_rows()..., _cgef_spherical_rows()..., _cgef_mesh_rows()...),
+    # A plan's rate is its engine's on its kernel and grid type: one row of each.
+    rows = filter(r -> CGEF.Kernels.has_profile_rate(r.kernel),
+                  [_cgef_cartesian_rows()..., _cgef_spherical_rows()..., _cgef_mesh_rows()...])
+    for r in unique(r -> (r.engine, typeof(r.kernel), typeof(r.grid)), rows),
         s in (CGEF.Filtering.ZeroFill(), CGEF.Filtering.Deformable())
-        CGEF.Kernels.has_profile_rate(r.kernel) && _cgef_rate_matches(r.grid, r.kernel, r.ℓ, s; r.kw...)
+        _cgef_rate_matches(r.grid, r.kernel, r.ℓ, s; r.kw...)
     end
     # The nonuniform-FFT kernel sum over points, its rate a series in the width.
     cart = FG.Geometry.CartesianGeometry()
@@ -115,10 +118,9 @@ Test.@testset "The exact filtering density against closed forms" begin
     D = CGEF.Diagnostics
     K = CGEF.Kernels
     EX = D.ExactScaleDerivative()
-    P = FG.Grids.Periodic()
     n = 32
-    x = range(0.0, 2π; length = n + 1)[1:n]
-    box = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), x, x; topology = (P, P))
+    x = FG.Axes.PeriodicUniformAxis(0.0, 2π, n)
+    box = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), x, x)
     kv, a = (3.0, 2.0), 0.8
     u = [a * cos(kv[1] * p + kv[2] * q) for p in x, q in x]
     scales = collect(range(0.3, 1.2; length = 5))
@@ -187,10 +189,9 @@ end
 Test.@testset "Spectral slopes and maps against closed forms" begin
     D = CGEF.Diagnostics
     K = CGEF.Kernels
-    P = FG.Grids.Periodic()
     n = 32
-    x = range(0.0, 2π; length = n + 1)[1:n]
-    box = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), x, x; topology = (P, P))
+    x = FG.Axes.PeriodicUniformAxis(0.0, 2π, n)
+    box = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), x, x)
     kv, a = (3.0, 2.0), 0.8
     u = [a * cos(kv[1] * p + kv[2] * q) for p in x, q in x]
     u2 = u .^ 2
@@ -314,11 +315,10 @@ Test.@testset "The high-pass filtering spectrum" begin
     K = CGEF.Kernels
     F = CGEF.Filtering
     HP = D.HighPass()
-    P = FG.Grids.Periodic()
     cart = FG.Geometry.CartesianGeometry()
     n = 32
-    x = range(0.0, 2π; length = n + 1)[1:n]
-    box = FG.Grids.StructuredGrid(cart, x, x; topology = (P, P))
+    x = FG.Axes.PeriodicUniformAxis(0.0, 2π, n)
+    box = FG.Grids.StructuredGrid(cart, x, x)
     modes = ((1, 0, 1.0), (3, 2, 0.6), (5, -4, 0.3), (9, 1, 0.2))
     um = [sum(m[3] * cos(m[1] * p + m[2] * q) for m in modes) for p in x, q in x]
     scales = collect(range(0.3, 1.2; length = 5))
@@ -375,8 +375,7 @@ Test.@testset "The high-pass filtering spectrum" begin
 
     # Shell amplitudes `|F|² ∝ k^-(α+1)` with phases from a fixed sequence, so the shell spectrum is `k^-α`.
     N = 256
-    torus = FG.Grids.StructuredGrid(cart, range(0.0; step = 2π / N, length = N), range(0.0; step = 2π / N, length = N);
-                                    topology = (P, P))
+    torus = FG.Grids.StructuredGrid(cart, FG.Axes.PeriodicUniformAxis(0.0, 2π, N), FG.Axes.PeriodicUniformAxis(0.0, 2π, N))
     kf = FFTW.fftfreq(N, N)
     powerlaw(α, s) = real.(FFTW.ifft([hypot(a, b) == 0 ? 0.0im : hypot(a, b)^(-(α + 1) / 2) * cis(1e3 * sin(s + 13a + 7b))
                                       for a in kf, b in kf])) .* N^2

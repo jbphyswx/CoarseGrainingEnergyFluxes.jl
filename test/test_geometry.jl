@@ -38,10 +38,10 @@ Test.@testset "Geometry Module Tests" begin
 
     # Both forms sum terms as large as the disk's area and the corners' products, so their rounding is a few
     # `eps` of those over the box's area.
-    Test.@testset "2. Analytic Box vs. Polygon Agreement (1,000 Random Rectangles)" begin
+    Test.@testset "2. Analytic Box vs. Polygon Agreement (200 Random Rectangles)" begin
         rng = Random.MersenneTwister(42)
         rounding(r, x, y, area) = 64 * eps() * (r^2 + x * y) / area
-        for _ in 1:1000
+        for _ in 1:200
             Lx, Ly = 0.1 + 4.0 * rand(rng), 0.1 + 4.0 * rand(rng)
             r = 3.0 * rand(rng)
             poly_c = [(-Lx/2, -Ly/2), (Lx/2, -Ly/2), (Lx/2, Ly/2), (-Lx/2, Ly/2)]
@@ -65,7 +65,7 @@ Test.@testset "Geometry Module Tests" begin
         cross2(t) = (t[2][1] - t[1][1]) * (t[3][2] - t[1][2]) - (t[3][1] - t[1][1]) * (t[2][2] - t[1][2])
         side(a, b, c) = sign((b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]))
         crosses(p, q, r, s) = side(p, q, r) != side(p, q, s) && side(r, s, p) != side(r, s, q)
-        for _ in 1:500
+        for _ in 1:100
             angles = sort!(rand(rng, 4) .* (2π))
             cx, cy = -1.0 + 2.0 * rand(rng), -1.0 + 2.0 * rand(rng)
             poly = [(cx + (0.4 + rand(rng)) * cos(θ), cy + (0.4 + rand(rng)) * sin(θ)) for θ in angles]

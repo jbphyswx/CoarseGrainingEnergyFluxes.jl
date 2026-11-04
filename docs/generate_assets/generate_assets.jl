@@ -60,10 +60,12 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 step_of(xs) = xs[2] - xs[1]
-# The synthetic fields are periodic, so filter on a periodic grid — the footprint wraps and there are
-# no domain-edge artifacts in the filtered fields or in Π.
-cartgrid(xs) = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xs, xs;
-    topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+# The synthetic fields are periodic, so filter on a periodic grid of `length(xs)` equal cells around the
+# period: the footprint wraps and there are no domain-edge artifacts in the filtered fields or in Π.
+function cartgrid(xs)
+    x = FG.Axes.PeriodicUniformAxis(first(xs), length(xs) * step(xs), length(xs))
+    return FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), x, x)
+end
 
 function eddy_noise_flow(; N = 192, dx = 1000.0, seed = 7, λ_eddy_km = 18.0, λ_large_km = 55.0,
         width = 2.6, amp_large = 0.8, noise = 0.14, n_noise_max = 60.0)
@@ -859,12 +861,9 @@ end
 
 # ─── Scale-band energy: the bands sum to the total, exactly ──────────────────
 function fig_band_energies()
-    fr = fractal_field(); xs = fr.xs; km = xs ./ 1e3; N = length(xs)
-    geom = FG.Geometry.CartesianGeometry()
+    fr = fractal_field(); xs = fr.xs; km = xs ./ 1e3
     # Periodic, unmasked: the identity is exact there, and the figure should show it being exact.
-    dx = xs[2] - xs[1]
-    xp = range(0.0, dx * N; length = N + 1)[1:N]
-    grid = FG.Grids.StructuredGrid(geom, xp, xp; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+    grid = cartgrid(xs)
     scales = [6e3, 12e3, 24e3]
     r = CGEF.Diagnostics.band_energies(fr.u, fr.v, grid, CGEF.GaussianKernel(), scales;
                                        maps = CGEF.Diagnostics.BandMaps())

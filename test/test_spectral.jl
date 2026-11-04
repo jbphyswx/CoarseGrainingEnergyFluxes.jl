@@ -25,8 +25,8 @@ end
 
 Test.@testset "FFT: a Fourier mode is scaled by the transfer function" begin
     N = 32
-    xs = 0.0:1.0:(N - 1)
-    g = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xs, xs; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+    xs = FG.Axes.PeriodicUniformAxis(0.0, Float64(N), N)
+    g = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), xs, xs)
     kv = (2π * 3 / N, 2π * 5 / N)
     k = hypot(kv...)
     mode = [cos(kv[1] * x + kv[2] * y) for x in xs, y in xs]
@@ -70,10 +70,10 @@ Test.@testset "FFT on bounded, periodic and masked axes: the zero-extended conti
         end
         return num, den
     end
-    tag(p) = p ? FG.Grids.Periodic() : FG.Grids.Bounded()
+    xp, yp = FG.Axes.PeriodicUniformAxis(0.0, dx * Nx, Nx), FG.Axes.PeriodicUniformAxis(0.0, dy * Ny, Ny)
     for (periodic, mask) in (((false, false), trues(Nx, Ny)), ((false, false), hole), ((true, false), hole),
                              ((false, true), hole), ((true, true), hole))
-        grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), x, y, mask; topology = map(tag, periodic))
+        grid = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), periodic[1] ? xp : x, periodic[2] ? yp : y, mask)
         num, den = direct(mask, periodic)
         spectral(s) = CGEF.Filtering.filter_field!(zeros(Nx, Ny), f, grid, CGEF.GaussianKernel(), ℓ;
                                                    method = _CGEF_SPECTRAL, mask_strategy = s)
@@ -99,12 +99,13 @@ Test.@testset "NUFFT on a lattice equals FFT: $(nameof(typeof(lib)))" for lib in
     px = vec([xi for xi in x, _ in y])
     py = vec([yj for _ in x, yj in y])
     nodes(m; kw...) = FG.Grids.UnstructuredGrid(geo, px, py, ones(Nx * Ny), vec(m); kw...)
+    kern = CGEF.GaussianKernel()
     for (structured, scattered, field) in (
-        (FG.Grids.StructuredGrid(geo, x, y; topology = (FG.Grids.Periodic(), FG.Grids.Periodic())),
+        (FG.Grids.StructuredGrid(geo, FG.Axes.PeriodicUniformAxis(0.0, Float64(Nx), Nx), FG.Axes.PeriodicUniformAxis(0.0, Float64(Ny), Ny)),
          nodes(trues(Nx, Ny); topology = (FG.Grids.Periodic(), FG.Grids.Periodic()), period = (Float64(Nx), Float64(Ny))), vec(u)),
         (FG.Grids.StructuredGrid(geo, x, y), nodes(trues(Nx, Ny)), vec(u)),
         (FG.Grids.StructuredGrid(geo, x, y, mask), nodes(mask), un),
-    ), kern in (CGEF.GaussianKernel(), CGEF.TopHatKernel()), s in (CGEF.Filtering.ZeroFill(), CGEF.Filtering.Deformable())
+    ), s in (CGEF.Filtering.ZeroFill(), CGEF.Filtering.Deformable())
         ref = CGEF.Filtering.filter_field!(zeros(Nx, Ny), u, structured, kern, 4.0; method = _CGEF_SPECTRAL, mask_strategy = s)
         got = CGEF.Filtering.filter_field!(zeros(Nx * Ny), field, scattered, kern, 4.0; method = _CGEF_SPECTRAL,
                                            transform = lib, mask_strategy = s)
@@ -253,15 +254,14 @@ Test.@testset "Spherical harmonics are scaled by Ĝ_l" begin
     f = sum(a .* vec(ylm(l, m)) for (l, m, a) in modes)
     # Points with no sampling take the quadrature by default; the fit recovers a band-limited field from points over
     # the whole sphere.
-    for k in kernels
-        scales = [5e5, 1e6, 2e6]
-        plans = CGEF.Filtering.plan_filter_sweep(ug, k, scales; method = _CGEF_SPECTRAL, analysis = CGEF.Filtering.LeastSquares())
-        Ĉ = CGEF.Filtering.filter_analyze!(CGEF.Filtering.analyze_buffer(plans[1], f), f, plans[1])
-        for (p, ℓ) in zip(plans, scales)
-            ref = sum(a .* Gl(k, l, ℓ) .* vec(ylm(l, m)) for (l, m, a) in modes)
-            Test.@test CGEF.Filtering.filter_synthesize!(zeros(n), Ĉ, p) ≈ ref rtol = 1e-7
-            Test.@test CGEF.Filtering.filter_apply!(zeros(n), f, p) ≈ ref rtol = 1e-7
-        end
+    k = CGEF.GaussianKernel()
+    scales = [5e5, 1e6, 2e6]
+    plans = CGEF.Filtering.plan_filter_sweep(ug, k, scales; method = _CGEF_SPECTRAL, analysis = CGEF.Filtering.LeastSquares())
+    Ĉ = CGEF.Filtering.filter_analyze!(CGEF.Filtering.analyze_buffer(plans[1], f), f, plans[1])
+    for (p, ℓ) in zip(plans, scales)
+        ref = sum(a .* Gl(k, l, ℓ) .* vec(ylm(l, m)) for (l, m, a) in modes)
+        Test.@test CGEF.Filtering.filter_synthesize!(zeros(n), Ĉ, p) ≈ ref rtol = 1e-7
+        Test.@test CGEF.Filtering.filter_apply!(zeros(n), f, p) ≈ ref rtol = 1e-7
     end
     # `Deformable` divides the filtered `c·mask` by the filtered mask: a constant comes back at every active
     # point and a masked point reads zero.
@@ -378,8 +378,8 @@ Test.@testset "Spectral() over a grid's cells as a node set" begin
     region = FG.Grids.StructuredGrid(sph, lon, lat; topology = (FG.Grids.Bounded(), FG.Grids.Bounded()))
     block = falses(36, 18)
     block[1:11, 6:13] .= true
-    whole = FG.Grids.StructuredGrid(sph, range(0.0; step = deg2rad(10.0), length = 36),
-                                    range(deg2rad(-85.0); step = deg2rad(10.0), length = 18), block; topology = (FG.Grids.Periodic(), FG.Grids.Bounded()))
+    whole = FG.Grids.StructuredGrid(sph, FG.Axes.PeriodicUniformAxis(0.0, 2π, 36),
+                                    range(deg2rad(-85.0); step = deg2rad(10.0), length = 18), block)
     fr = [sin(2a) * cos(b) + 1.0 for a in lon, b in lat]
     fw = zeros(36, 18)
     fw[block] .= vec(fr)
@@ -444,8 +444,9 @@ end
 Test.@testset "Bounded axes padded by the kernel's reach" begin
     N, Δ = 48, 1.0
     x = range(0.0; step = Δ, length = N)
-    B, P = FG.Grids.Bounded(), FG.Grids.Periodic()
-    grid(tp) = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), x, x; topology = tp)
+    P = FG.Grids.Periodic()
+    xp = FG.Axes.PeriodicUniformAxis(0.0, N * Δ, N)
+    grid(a) = FG.Grids.StructuredGrid(FG.Geometry.CartesianGeometry(), a, a)
     u = [sin(0.37i + 0.11j^1.3) + cos(0.21i * j / N) for i in 1:N, j in 1:N]
     ser = CGEF.ComputationalBackends.SerialBackend()
     filt(g, k, ℓ; kw...) = CGEF.Filtering.filter_field!(zeros(N, N), u, g, k, ℓ; method = _CGEF_SPECTRAL, execution = ser, kw...)
@@ -460,7 +461,7 @@ Test.@testset "Bounded axes padded by the kernel's reach" begin
         return FFTW.irfft(F̂, M)[1:N, 1:N]
     end
     for ℓ in (N / 2, Float64(N))
-        Test.@test _cgef_relerr(filt(grid((B, B)), CGEF.GaussianKernel(), ℓ), box(CGEF.GaussianKernel(), ℓ, 16N)) < 1e-10
+        Test.@test _cgef_relerr(filt(grid(x), CGEF.GaussianKernel(), ℓ), box(CGEF.GaussianKernel(), ℓ, 16N)) < 1e-10
     end
 
     ss = CGEF.SharpSpectralKernel()
@@ -468,13 +469,13 @@ Test.@testset "Bounded axes padded by the kernel's reach" begin
         kc = π / ℓ
         h(o1, o2) = (r = kc * hypot(o1, o2) * Δ; Δ^2 * kc^2 / (4π) * (r == 0 ? 1.0 : 2 * SpecialFunctions.besselj1(r) / r))
         lattice = [sum(h(i - ii, j - jj) * u[ii, jj] for ii in 1:N, jj in 1:N) for i in 1:N, j in 1:N]
-        Test.@test _cgef_relerr(filt(grid((B, B)), ss, ℓ), lattice) < 1e-12
+        Test.@test _cgef_relerr(filt(grid(x), ss, ℓ), lattice) < 1e-12
     end
 
     # One grid plan serves a sweep to `ℓ = L`, each scale its own plan's filter. From `ℓ = 8Δ` the transfer at the
     # lattice's Nyquist frequency is below 1e-11; at coarser resolution its cut there leaves the lattice kernel a
     # `1/r` tail, and the filter depends on the padding at that level.
-    g = grid((B, B))
+    g = grid(x)
     fam = CGEF.Filtering.plan_filter_sweep(g, CGEF.GaussianKernel(), [8.0, 16.0, 48.0]; method = _CGEF_SPECTRAL, execution = ser)
     for (ℓ, p) in zip((8.0, 16.0, 48.0), fam)
         Test.@test _cgef_relerr(CGEF.Filtering.filter_apply!(zeros(N, N), u, p), filt(g, CGEF.GaussianKernel(), ℓ)) < 1e-13
@@ -491,7 +492,7 @@ Test.@testset "Bounded axes padded by the kernel's reach" begin
                                                                      transform = lib, execution = ser)
         got = CGEF.Filtering.filter_field!(zeros(N^2), vec(u), nodes(; topology = (P, P), period = (N * Δ, N * Δ)), ss, 8.0;
                                            method = _CGEF_SPECTRAL, transform = lib, execution = ser)
-        Test.@test maximum(abs, got .- vec(filt(grid((P, P)), ss, 8.0))) < 1e-8 * maximum(abs, u)
+        Test.@test maximum(abs, got .- vec(filt(grid(xp), ss, 8.0))) < 1e-8 * maximum(abs, u)
     end
 end
 

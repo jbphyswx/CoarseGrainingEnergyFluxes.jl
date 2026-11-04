@@ -447,8 +447,8 @@ if Base.get_extension(CGEF, :CoarseGrainingEnergyFluxesOhMyThreadsExt) !== nothi
         OMT = Base.require(Base.PkgId(
             Base.UUID("67456a42-1dca-4109-a031-0a68de7e3ad5"), "OhMyThreads"))
         for N in (512, 1024)
-            ax = range(0.0, 1.0e6; length = N + 1)[1:N]
-            grid = FG.Grids.StructuredGrid(geom, ax, ax; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+            ax = FG.Axes.PeriodicUniformAxis(0.0, 1.0e6, N)
+            grid = FG.Grids.StructuredGrid(geom, ax, ax)
             plan = direct_plan(grid, CGEF.GaussianKernel(), 6.0e4;
                                execution = CGEF.ComputationalBackends.ThreadedBackend())
             fields = ntuple(_ -> rand(N, N), K)
@@ -477,11 +477,11 @@ let cart = FG.Geometry.CartesianGeometry{Float64}(), R = 6.371e6
     hole = trues(nx, ny)
     hole[150:200, 120:170] .= false
     N, M, L = 1024, 100_000, 1000e3
-    xs = range(0.0, N * 1e3; length = N + 1)[1:N]
+    xs = FG.Axes.PeriodicUniformAxis(0.0, N * 1e3, N)
     xn, yn = L .* rand(M), L .* rand(M)
     cases = (
         ("cartesian-$(N)x$(N)-periodic", CGEF.TopHatKernel(), [16e3, 64e3, 256e3],
-         FG.Grids.StructuredGrid(cart, xs, xs; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))),
+         FG.Grids.StructuredGrid(cart, xs, xs)),
         ("sphere-720x360", CGEF.TopHatKernel(), [200e3, 500e3, 1000e3],
          FG.Grids.StructuredGrid(FG.Geometry.SphericalGeometry(R), FG.Axes.PeriodicUniformAxis(0.0, 2π, 720),
                                  range(-π / 2 + π / 720, π / 2 - π / 720; length = 360))),

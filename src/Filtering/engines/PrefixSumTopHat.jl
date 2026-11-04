@@ -393,11 +393,12 @@ end
 end
 
 """
-    _build_prefixsum_tophat(grid, kernel::TopHatKernel, scale; mask_strategy=ZeroFill(), grid_plan=nothing, scratch=nothing, kwargs...) -> PrefixSumTopHatPlan
+    _build_prefixsum_tophat(grid, kernel::TopHatKernel, scale; mask_strategy=ZeroFill(), grid_plan=nothing, scratch=nothing,
+                            execution=SerialBackend(), kwargs...) -> PrefixSumTopHatPlan
 
-Build the exact `O(N·dj_lim)` prefix-sum top-hat plan for one scale. `grid_plan`/`scratch` let a sweep
-hand in the shared pieces; omitted, they are built here. A given `grid_plan` fixes the mask strategy,
-and `mask_strategy` is then unused. `kwargs...` absorbs and ignores `cache_strategy`.
+Build the exact `O(N·dj_lim)` prefix-sum top-hat plan for one scale, its window masses on `execution`'s threads.
+`grid_plan`/`scratch` let a sweep hand in the shared pieces; omitted, they are built here. A given `grid_plan` fixes
+the mask strategy, and `mask_strategy` is then unused. `kwargs...` absorbs and ignores `cache_strategy`.
 """
 function _build_prefixsum_tophat(
     grid::FlowGeometries.Grids.StructuredGrid{T,G,2},
@@ -406,6 +407,7 @@ function _build_prefixsum_tophat(
     mask_strategy::AbstractMaskStrategy = ZeroFill(),
     grid_plan::Union{Nothing,PrefixSumGridPlan} = nothing,
     scratch::Union{Nothing,PrefixSumScratch} = nothing,
+    execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.SerialBackend(),
     kwargs...,
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.AbstractGeometry{T}}
     gp = grid_plan === nothing ?
@@ -459,8 +461,8 @@ function _build_prefixsum_tophat(
     end
 
     zerofill = gp.strategy isa ZeroFill
-    exterior = zerofill ? _exterior_mass(grid, kernel, scale) : nothing
-    invden = _prefixsum_build_invden(grid, gp, dj_lim, hw, wcell, exterior)
+    exterior = zerofill ? _exterior_mass(grid, kernel, scale, execution) : nothing
+    invden = _prefixsum_build_invden(grid, gp, dj_lim, hw, wcell, exterior, execution)
     bound = gp.masked || _reaches_exterior(grid, kernel, scale)
     # Every band constant-width: nothing for a batch to share.
     every_band = uniform && all(k -> hw[k] < zero(T) || wcell[k] >= 0, eachindex(hw))
@@ -573,7 +575,8 @@ uniform: per `(band, row)` the integer half-width of the cells wholly inside abo
 interval) and, across a regional longitude box's seam, the offset from which they are; per target row, the
 cells the support's boundary cuts as [`PrefixEdgeCells`](@ref) taps. A band's fractions are symmetric in the axis-1
 offset, and fall from one to zero as it grows. `ZeroFill` divides by the support's measure
-([`_support_mass`](@ref)) where a window leaves the grid, and by the summed weights elsewhere.
+([`_support_mass`](@ref)) where a window leaves the grid, and by the summed weights elsewhere. The rows' cut cells
+and window masses are built on `execution`'s threads.
 """
 function _build_prefixsum_tophat(
     grid::FlowGeometries.Grids.StructuredGrid{T,G,2},
@@ -582,6 +585,7 @@ function _build_prefixsum_tophat(
     mask_strategy::AbstractMaskStrategy = ZeroFill(),
     grid_plan::Union{Nothing,PrefixSumGridPlan} = nothing,
     scratch::Union{Nothing,PrefixSumScratch} = nothing,
+    execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.SerialBackend(),
     kwargs...,
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.AbstractGeometry{T}}
     gp = grid_plan === nothing ?
@@ -615,50 +619,65 @@ function _build_prefixsum_tophat(
     hw = fill(-one(T), nb, Ny)
     wcell = fill(-1, nb, Ny)
     far = zeros(Int, nb, Ny)
-    ptr = Vector{Int}(undef, Ny + 1)
-    ptr[1] = 1
-    rdi, rdj, rw = Int[], Int[], T[]
-    fr, ff = F[], F[]
     tgts = map(t -> _overlap_target(ov, F(t)), y)
-    for j in 1:Ny
-        tgt = tgts[j]
-        row0 = _prefixsum_row0(gp.tiles_y, j, dj_lim)
-        for b in 0:(nb - 1)
-            jr = row0 + b
-            (gp.tiles_y || jr <= Ny) || continue
-            m = fld(jr - 1, Ny)
-            jj = jr - m * Ny
-            band = _overlap_band(ov, fy, jj, sy * F(m) * F(gp.y_period), tgt, line_y)
-            band === nothing && continue
-            wy = T(gp.wy[jj])
-            _band_fractions!(fr, ff, ov, band, Δ, near_max, far_min, Nx, line_x)
-            wf = 0
-            while wf < length(fr) && isone(fr[wf + 1])
-                wf += 1
-            end
-            wf -= 1
-            closed_ring && (wf = min(wf, (Nx - 1) ÷ 2))
-            for d in (wf + 1):(length(fr) - 1)
-                _push_edge!(rdi, rdj, rw, d, jr - j, T(fr[d + 1]) * wy, d > 0 && !(closed_ring && 2d == Nx))
-            end
-            fa = 0
-            whole = true
-            for k in eachindex(ff)
-                d = Nx - k
-                if whole && isone(ff[k])
-                    fa = d
-                else
-                    whole = false
-                    _push_edge!(rdi, rdj, rw, d, jr - j, T(ff[k]) * wy, true)
+    # Each row's cut cells, rows split among the build's threads, then laid end to end in row order.
+    b = _build_share(execution)
+    rows = Vector{Tuple{Vector{Int},Vector{Int},Vector{T}}}(undef, Ny)
+    _share_run(b, 1:Ny) do js
+        fr, ff = F[], F[]
+        for j in js
+            tdi, tdj, tw = Int[], Int[], T[]
+            tgt = tgts[j]
+            row0 = _prefixsum_row0(gp.tiles_y, j, dj_lim)
+            for q in 0:(nb - 1)
+                jr = row0 + q
+                (gp.tiles_y || jr <= Ny) || continue
+                m = fld(jr - 1, Ny)
+                jj = jr - m * Ny
+                band = _overlap_band(ov, fy, jj, sy * F(m) * F(gp.y_period), tgt, line_y)
+                band === nothing && continue
+                wy = T(gp.wy[jj])
+                _band_fractions!(fr, ff, ov, band, Δ, near_max, far_min, Nx, line_x)
+                wf = 0
+                while wf < length(fr) && isone(fr[wf + 1])
+                    wf += 1
+                end
+                wf -= 1
+                closed_ring && (wf = min(wf, (Nx - 1) ÷ 2))
+                for d in (wf + 1):(length(fr) - 1)
+                    _push_edge!(tdi, tdj, tw, d, jr - j, T(fr[d + 1]) * wy, d > 0 && !(closed_ring && 2d == Nx))
+                end
+                fa = 0
+                whole = true
+                for k in eachindex(ff)
+                    d = Nx - k
+                    if whole && isone(ff[k])
+                        fa = d
+                    else
+                        whole = false
+                        _push_edge!(tdi, tdj, tw, d, jr - j, T(ff[k]) * wy, true)
+                    end
+                end
+                if wf >= 0 || fa > 0
+                    hw[q + 1, j] = zero(T)
+                    wcell[q + 1, j] = wf
+                    far[q + 1, j] = fa
                 end
             end
-            if wf >= 0 || fa > 0
-                hw[b + 1, j] = zero(T)
-                wcell[b + 1, j] = wf
-                far[b + 1, j] = fa
-            end
+            rows[j] = (tdi, tdj, tw)
         end
-        ptr[j + 1] = length(rdi) + 1
+        return nothing
+    end
+    ptr = Vector{Int}(undef, Ny + 1)
+    ptr[1] = 1
+    for j in 1:Ny
+        ptr[j + 1] = ptr[j] + length(rows[j][1])
+    end
+    rdi, rdj, rw = Vector{Int}(undef, ptr[Ny + 1] - 1), Vector{Int}(undef, ptr[Ny + 1] - 1), Vector{T}(undef, ptr[Ny + 1] - 1)
+    for j in 1:Ny
+        copyto!(rdi, ptr[j], rows[j][1])
+        copyto!(rdj, ptr[j], rows[j][2])
+        copyto!(rw, ptr[j], rows[j][3])
     end
 
     edge = PrefixEdgeCells(wrap, rev, far, ptr, rdi, rdj, rw)
@@ -670,8 +689,11 @@ function _build_prefixsum_tophat(
     Pm = gp.prefix_den === nothing ? _replicated_scan(gp.prefix_wx, Ny) : gp.prefix_den
     mask = FlowGeometries.Grids.mask(grid)
     Vm = [(gp.prefix_den === nothing || mask[gp.src[k], j]) ? T(gp.wx[gp.src[k]]) : zero(T) for k in 1:Nx, j in 1:Ny]
-    for j in 1:Ny
-        _overlap_row_sum!(_entry_row(invden, j, rev, Nx), Pm, Vm, fp, edge, j, Nx, Ny)
+    _share_run(b, 1:Ny) do js
+        for j in js
+            _overlap_row_sum!(_entry_row(invden, j, rev, Nx), Pm, Vm, fp, edge, j, Nx, Ny)
+        end
+        return nothing
     end
     zerofill = gp.strategy isa ZeroFill
     if zerofill && _reaches_exterior(grid, kernel, scale)
@@ -697,11 +719,12 @@ function _replicated_scan(P::CompensatedScan{T}, Ny::Int) where {T}
 end
 
 """
-    _prefixsum_build_invden(grid, gp, dj_lim, hw, wcell, exterior) -> invden
+    _prefixsum_build_invden(grid, gp, dj_lim, hw, wcell, exterior, execution) -> invden
 
-The reciprocal window mass per point, zero where the mass is zero. `ZeroFill` adds `exterior`, the mass
-past a bounded edge, and keeps every target; `Deformable` counts active cells only and gives an
-inactive target zero, so the apply's epilogue is one multiply.
+The reciprocal window mass per point, zero where the mass is zero, its rows split among the build's threads
+(`_build_share`).
+`ZeroFill` adds `exterior`, the mass past a bounded edge, and keeps every target; `Deformable` counts active cells
+only and gives an inactive target zero, so the apply's epilogue is one multiply.
 """
 function _prefixsum_build_invden(
     grid::FlowGeometries.Grids.StructuredGrid{T,G,2},
@@ -710,6 +733,7 @@ function _prefixsum_build_invden(
     hw::AbstractMatrix{T},
     wcell::AbstractMatrix{Int},
     exterior::Union{Nothing,AbstractMatrix{T}},
+    execution::ComputationalBackends.AbstractExecutionBackend,
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.AbstractGeometry{T}}
     Nx, Ny = FlowGeometries.Grids.size_tuple(grid)
     x = FlowGeometries.Grids.coordinates(grid, 1)
@@ -720,34 +744,37 @@ function _prefixsum_build_invden(
     wraps = gp.tiles_x || gp.rings_x
 
     den = zeros(T, Nx, Ny)
-    @inbounds for j in 1:Ny
-        row0 = _prefixsum_row0(gp.tiles_y, j, dj_lim)
-        for b in 0:(nb - 1)
-            h = hw[b + 1, j]
-            h < zero(T) && continue
-            jj = mod1(row0 + b, Ny)
-            wyj = gp.wy[jj]
+    _share_run(_build_share(execution), 1:Ny) do js
+        @inbounds for j in js
+            row0 = _prefixsum_row0(gp.tiles_y, j, dj_lim)
+            for b in 0:(nb - 1)
+                h = hw[b + 1, j]
+                h < zero(T) && continue
+                jj = mod1(row0 + b, Ny)
+                wyj = gp.wy[jj]
 
-            q, a, c = _prefixsum_window(gp.tiles_x, gp.rings_x, gp.x_period, h)
-            if q > 0
-                den_all = q * (use_mask_den ? _scan_diff(Pd, Nx + 1, 1, jj) : _scan_diff(Pwx, Nx + 1, 1))
-                for i in 1:Nx
-                    den[i, j] += wyj * den_all
+                q, a, c = _prefixsum_window(gp.tiles_x, gp.rings_x, gp.x_period, h)
+                if q > 0
+                    den_all = q * (use_mask_den ? _scan_diff(Pd, Nx + 1, 1, jj) : _scan_diff(Pwx, Nx + 1, 1))
+                    for i in 1:Nx
+                        den[i, j] += wyj * den_all
+                    end
                 end
-            end
-            if wcell[b + 1, j] >= 0
-                w = wcell[b + 1, j]
-                for i in 1:Nx
-                    den[i, j] += wyj * (use_mask_den ? _band_diff(Pd.hi, Pd.lo, wrap, i, w, Nx, jj) :
-                        _band_diff(Pwx.hi, Pwx.lo, wrap, i, w, Nx))
-                end
-            elseif -a <= c
-                _walk_band(gp.xe, gp.src, x, wraps, gp.x_period, a, c, Nx) do i, n, hi, lo
-                    den[i, j] += wyj * (use_mask_den ? _wrap_sum(Pd.hi, Pd.lo, n, hi, lo, Nx, jj) :
-                        _wrap_sum(Pwx.hi, Pwx.lo, n, hi, lo, Nx))
+                if wcell[b + 1, j] >= 0
+                    w = wcell[b + 1, j]
+                    for i in 1:Nx
+                        den[i, j] += wyj * (use_mask_den ? _band_diff(Pd.hi, Pd.lo, wrap, i, w, Nx, jj) :
+                            _band_diff(Pwx.hi, Pwx.lo, wrap, i, w, Nx))
+                    end
+                elseif -a <= c
+                    _walk_band(gp.xe, gp.src, x, wraps, gp.x_period, a, c, Nx) do i, n, hi, lo
+                        den[i, j] += wyj * (use_mask_den ? _wrap_sum(Pd.hi, Pd.lo, n, hi, lo, Nx, jj) :
+                            _wrap_sum(Pwx.hi, Pwx.lo, n, hi, lo, Nx))
+                    end
                 end
             end
         end
+        return nothing
     end
 
     zerofill = gp.strategy isa ZeroFill

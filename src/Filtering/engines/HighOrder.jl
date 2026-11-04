@@ -635,7 +635,7 @@ within `rad` of cell `I` with the query buffer `sc`, one per task from `scratch(
 [`_ho_lattice`](@ref)'s. Returns the [`HighOrderWeights`](@ref), holding each cell's coefficients where `stream` (a
 plan that forms its weights at every apply) and none otherwise, the mass past a bounded edge per cell (or
 `nothing`), and where `keep` every cell's in-grid neighbours and weights as `(ids, w, ptr)` in fold order, `ids` the
-neighbours' [`_cell_id`](@ref)s, else `nothing`. The targets are divided among `execution`'s threads: a first pass
+neighbours' `Int32` linear indices among the grid's cells, else `nothing`. The targets are divided among `execution`'s threads: a first pass
 counts each target's in-grid cells, the second corrects each target and writes its entries from its offset.
 """
 function _highorder_targets(

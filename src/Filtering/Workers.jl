@@ -103,7 +103,7 @@ end
 """
     _share_scratch(plans) -> plans
 
-`plans` with each one's scratch replaced by the first earlier one's that is [`_alike`](@ref), so the sequential scales
+`plans` with each one's scratch replaced by the first earlier one's that is `_alike` (see [`_scratch`](@ref)), so the sequential scales
 of one family hold one scratch per kind of buffers.
 """
 function _share_scratch(plans::AbstractVector)
@@ -257,7 +257,7 @@ _extent_pair(b::NamedTuple) = map(size, b)
 function _fresh_grid_plan(gp::NUFFTGridPlan)
     plan = FlowTransformBindings.task_local_plan(gp.plan)::typeof(gp.plan)
     return NUFFTGridPlan(plan, _task_local(gp.batched), gp.nb, gp.period, gp.counts, gp.weights, gp.mask, gp.topology,
-                         gp.reach, gp.execution, gp.own, gp.npts, gp.ik)
+                         gp.reach, gp.execution, gp.own, gp.npts, gp.ik, gp.freqs)
 end
 _task_local(::Nothing) = nothing
 _task_local(p) = FlowTransformBindings.task_local_plan(p)::typeof(p)
@@ -306,5 +306,6 @@ alone) its own, its outcome reset.
 """
 _worker_fit(::Nothing) = nothing
 _worker_fit(f::SpinFit{T}) where {T} = SpinFit(
-    f.sqrtw, zero(f.t), zero(f.work), f.unit, deepcopy(f.ws), f.rtol, f.maxiter, Base.RefValue(_exact_status(T)),
+    f.sqrtw, zero(f.t), zero(f.work), f.unit, deepcopy(f.ws), f.rtol, f.maxiter, Base.RefValue(_unsolved_status(T)),
+    Base.RefValue(false),
 )

@@ -439,34 +439,11 @@ build_footprint(
     grid::FlowGeometries.Grids.StructuredGrid{T}, kernel::Kernels.AbstractFilterKernel, scale::T; kwargs...,
 ) where {T<:AbstractFloat} = _with_spacings(sp -> _structured_footprint(sp, grid, kernel, scale; kwargs...), grid)
 
-# `f(sp)`, `sp` each direction's `UniformSpacing()` or `NonuniformSpacing()` with a periodic direction's
-# wrap included, the tuple the engines dispatch on; `f(nothing)` on a grid without structured directions. A
-# periodic range other than a `PeriodicUniformAxis` shares its type with ranges of other periods, so
-# `Grids.isuniform` compares its period with its `n·|Δ|`, and each answer calls `f` from its own branch;
-# every other direction's types answer.
+# `f(sp)`, `sp` each direction's `Grids.spacing_trait`, a periodic direction's wrap included, the tuple the
+# engines dispatch on; `f(nothing)` on a grid without structured directions.
 @inline _with_spacings(f::F, ::FlowGeometries.Grids.AbstractGrid) where {F} = f(nothing)
-@inline _with_spacings(f::F, grid::FlowGeometries.Grids.StructuredGrid) where {F} =
-    _spaced(f, map(_spacing, FlowGeometries.Grids.topology(grid), FlowGeometries.Grids.coordinates(grid)), grid)
-
-# A direction's spacing where its types answer, `_WrapCheck()` where the period decides.
-struct _WrapCheck end
-@inline _spacing(::FlowGeometries.Grids.Bounded, x) = FlowGeometries.Axes.spacing_trait(x)
-@inline _spacing(::FlowGeometries.Grids.Periodic, ::FlowGeometries.Axes.PeriodicUniformAxis) =
-    FlowGeometries.Axes.UniformSpacing()
-@inline _spacing(::FlowGeometries.Grids.Periodic, ::AbstractRange) = _WrapCheck()
-@inline _spacing(::FlowGeometries.Grids.Periodic, ::AbstractArray) = FlowGeometries.Axes.NonuniformSpacing()
-
-# `g` of direction `d`'s spacing: the answer itself, or each answer of the wrap check from its own branch.
-@inline _pick(g::F, s, _, ::Int) where {F} = g(s)
-@inline _pick(g::F, ::_WrapCheck, grid, d::Int) where {F} =
-    FlowGeometries.Grids.isuniform(grid, d) ? g(FlowGeometries.Axes.UniformSpacing()) :
-                                              g(FlowGeometries.Axes.NonuniformSpacing())
-
-@inline _spaced(f::F, k::Tuple{Any}, grid) where {F} = _pick(a -> f((a,)), k[1], grid, 1)
-@inline _spaced(f::F, k::Tuple{Any,Any}, grid) where {F} =
-    _pick(a -> _pick(b -> f((a, b)), k[2], grid, 2), k[1], grid, 1)
-@inline _spaced(f::F, k::Tuple{Any,Any,Any}, grid) where {F} =
-    _pick(a -> _pick(b -> _pick(c -> f((a, b, c)), k[3], grid, 3), k[2], grid, 2), k[1], grid, 1)
+@inline _with_spacings(f::F, grid::FlowGeometries.Grids.StructuredGrid{T,G,N}) where {F,T,G,N} =
+    f(map(v -> FlowGeometries.Grids.spacing_trait(grid, v), ntuple(Val, Val(N))))
 
 
 # The cell-by-cell plan ([`_build_footprint_scattered`](@ref)) of a 2-D grid no more specific engine

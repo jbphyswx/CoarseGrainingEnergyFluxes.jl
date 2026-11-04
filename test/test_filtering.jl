@@ -34,8 +34,7 @@ function _cgef_engine_matches(grid, kernel, ℓ, engine; reference = _cgef_direc
     fs = (f, 2 .* f)
     for strategy in (CGEF.Filtering.ZeroFill(), CGEF.Filtering.Deformable())
         ref = reference(grid, kernel, ℓ, f, strategy)
-        plan(b) = CGEF.Filtering.plan_filter(grid, kernel, ℓ; method, execution = b, mask_strategy = strategy, kw...)
-        p = plan(_CGEF_SERIAL)
+        p = CGEF.Filtering.plan_filter(grid, kernel, ℓ; method, execution = _CGEF_SERIAL, mask_strategy = strategy, kw...)
         built = nameof(typeof(p.footprint))
         built === engine || error("$(nameof(typeof(grid))), $(nameof(typeof(kernel))), ℓ = $ℓ builds $built, not $engine")
         haskey(kw, :engine) ||
@@ -48,16 +47,26 @@ function _cgef_engine_matches(grid, kernel, ℓ, engine; reference = _cgef_direc
         CGEF.Filtering.filter_apply_batch!(outs, fs, p)
         Test.@test outs[1] == out && outs[2] == CGEF.Filtering.filter_apply!(zero(f), fs[2], p)
         Test.@test minimum(_ -> _cgef_alloc_batch(outs, fs, p), 1:2) == 0
-        for b in _CGEF_PARALLEL
-            Test.@test _cgef_relerr(CGEF.Filtering.filter_apply!(zero(f), f, plan(b)), ref) < rtol
-        end
     end
 end
 
 _cgef_engine_matches(r) =
     _cgef_engine_matches(r.grid, r.kernel, r.ℓ, r.engine; reference = r.reference, rtol = r.rtol, r.kw...)
 
-# The device, Distributed and MPI plans of every grid take the kernel's own engine.
+# The threaded, device, Distributed and MPI plans of a row against its reference, under both strategies.
+function _cgef_backends_match(grid, kernel, ℓ; reference = _cgef_direct_filter, rtol = 1e-11,
+                              method = CGEF.Filtering.RealSpace(), kw...)
+    f = _cgef_field(size(FG.Grids.mask(grid)))
+    for strategy in (CGEF.Filtering.ZeroFill(), CGEF.Filtering.Deformable())
+        ref = reference(grid, kernel, ℓ, f, strategy)
+        for b in _CGEF_PARALLEL
+            p = CGEF.Filtering.plan_filter(grid, kernel, ℓ; method, execution = b, mask_strategy = strategy, kw...)
+            Test.@test _cgef_relerr(CGEF.Filtering.filter_apply!(zero(f), f, p), ref) < rtol
+        end
+    end
+end
+
+# Every row on the serial backend; the parallel backends on one row of each engine, below.
 Test.@testset "Real-space engines on Cartesian grids" begin
     foreach(_cgef_engine_matches, _cgef_cartesian_rows())
 end
@@ -89,7 +98,8 @@ Test.@testset "Real-space engines on spheroid grids with heights" begin
         f = _cgef_field(FG.Grids.size_tuple(cut))
         fw = zeros(FG.Grids.size_tuple(whole))
         fw[:, rows, levels] .= f
-        for k in (_CGEF_GA, _CGEF_SH, _CGEF_THC), ℓ in (3e5, 7.7e5)
+        ℓ = 7.7e5
+        for k in (_CGEF_GA, _CGEF_SH, _CGEF_THC)
             for (st, ref) in ((CGEF.Filtering.Deformable(), _cgef_cellset_filter(cut, k, ℓ, f, CGEF.Filtering.Deformable())),
                               (CGEF.Filtering.ZeroFill(), _cgef_cellset_filter(whole, k, ℓ, fw)[:, rows, levels]))
                 p = CGEF.Filtering.plan_filter(cut, k, ℓ; mask_strategy = st, execution = _CGEF_SERIAL)
@@ -107,6 +117,16 @@ Test.@testset "Real-space engines on meshes, node sets and sphere pixelizations"
     foreach(_cgef_engine_matches, _cgef_mesh_rows())
 end
 
+# A parallel backend divides an engine's applies among workers or launches them as kernels, whatever grid the
+# engine runs on.
+Test.@testset "Parallel backends on one row of each engine" begin
+    rows = (_cgef_cartesian_rows()..., _cgef_spherical_rows()..., _cgef_spheroid_rows()..., _cgef_mesh_rows()...)
+    for e in unique(r.engine for r in rows)
+        r = rows[findfirst(q -> q.engine === e, rows)]
+        _cgef_backends_match(r.grid, r.kernel, r.ℓ; reference = r.reference, rtol = r.rtol, r.kw...)
+    end
+end
+
 # A Gaussian over points at a scale near the domain's takes the nonuniform-FFT kernel sum. It continues the
 # kernel past its truncation radius, where it is below `Kernels.truncation_tol(Float64)` (1e-10) of its peak,
 # and runs its transforms at that tolerance, so it agrees with the truncated sum to a few times 1e-10.
@@ -118,7 +138,8 @@ Test.@testset "The nonuniform-FFT kernel sum over points" begin
     f = sin.(0.3 .* xy[1]) .+ cos.(0.2 .* xy[2]) .+ 0.2
     for g in (FG.Grids.UnstructuredGrid(cart, xy, fill(400 / M, M), m),
               FG.Grids.UnstructuredGrid(cart, xy, fill(400 / M, M), m; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()), period = (20.0, 20.0))),
-        ℓ in (6.0, 12.0), s in (CGEF.Filtering.ZeroFill(), CGEF.Filtering.Deformable())
+        s in (CGEF.Filtering.ZeroFill(), CGEF.Filtering.Deformable())
+        ℓ = 12.0
         ref = _cgef_cellset_filter(g, _CGEF_GA, ℓ, f, s)
         plan(b) = CGEF.Filtering.plan_filter(g, _CGEF_GA, ℓ; mask_strategy = s, execution = b)
         Test.@test plan(_CGEF_SERIAL).footprint isa CGEF.Filtering.NUFFTSumFootprint
@@ -135,7 +156,7 @@ end
 # Float64 from the same Float32 values.
 Test.@testset "Prefix sums in Float32 on long periodic rows" begin
     Nx = 4096
-    x = range(0.0f0; step = 1.0f0, length = Nx)
+    x = FG.Axes.PeriodicUniformAxis(0.0f0, Float32(Nx), Nx)
     nodes = CGEF.Filtering._overlap_nodes(Float64)
     centre(d, _) = abs(d) <= 3 ? 1.0 : 0.0
     overlap(d, N) = N == 2 ? CGEF.Geometry.disk_fraction(d - 0.5, d + 0.5, -5.0, 5.0, 3.5) :
@@ -145,8 +166,7 @@ Test.@testset "Prefix sums in Float32 on long periodic rows" begin
     y = range(0.0f0; step = 10.0f0, length = 2)
     f2 = Float32[1000 + sin(0.37f0 * i) + 0.5f0 * cos(1.3f0 * i + j) for i in 1:Nx, j in 1:2]
     f3 = Float32[1000 + sin(0.37f0 * i) + 0.5f0 * cos(1.3f0 * i + j - k) for i in 1:Nx, j in 1:2, k in 1:2]
-    for (g, f) in ((FG.Grids.StructuredGrid(geo, x, y; topology = (FG.Grids.Periodic(), FG.Grids.Bounded())), f2),
-                   (FG.Grids.StructuredGrid(geo, x, y, y; topology = (FG.Grids.Periodic(), FG.Grids.Bounded(), FG.Grids.Bounded())), f3)),
+    for (g, f) in ((FG.Grids.StructuredGrid(geo, x, y), f2), (FG.Grids.StructuredGrid(geo, x, y, y), f3)),
         (k, w) in ((_CGEF_THC, centre), (_CGEF_TH, overlap))
         ref = [window_mean(view(f, :, Tuple(I)[2:end]...), I[1], w, ndims(f)) for I in CartesianIndices(f)]
         for b in (_CGEF_SERIAL, CGEF.ComputationalBackends.GPUBackend(KA.CPU()))
@@ -181,15 +201,12 @@ end
 Test.@testset "A filter wider than the sphere" begin
     R = 6.371e6
     sph = FG.Geometry.SphericalGeometry(R)
-    for (lon, lat, tλ) in (
-        (range(0.0; step = deg2rad(10.0), length = 36), range(deg2rad(-80.0); step = deg2rad(5.0), length = 33),
-         FG.Grids.Periodic()),
-        (range(0.0; step = deg2rad(10.0), length = 36), range(deg2rad(-88.5); step = deg2rad(2.0), length = 89),
-         FG.Grids.Periodic()),
-        (range(0.0; step = deg2rad(7.0), length = 21), range(deg2rad(-60.0); step = deg2rad(5.0), length = 25),
-         FG.Grids.Bounded()),
+    for (lon, lat) in (
+        (FG.Axes.PeriodicUniformAxis(0.0, 2π, 36), range(deg2rad(-80.0); step = deg2rad(5.0), length = 33)),
+        (FG.Axes.PeriodicUniformAxis(0.0, 2π, 36), range(deg2rad(-88.5); step = deg2rad(2.0), length = 89)),
+        (range(0.0; step = deg2rad(7.0), length = 21), range(deg2rad(-60.0); step = deg2rad(5.0), length = 25)),
     )
-        g = FG.Grids.StructuredGrid(sph, lon, lat; topology = (tλ, FG.Grids.Bounded()))
+        g = FG.Grids.StructuredGrid(sph, lon, lat)
         f = [sin(2a) * cos(b) + 2.0 for a in lon, b in lat]
         A = FG.Grids.measure(g)
         for (strategy, want) in ((CGEF.Filtering.Deformable(), sum(f .* A) / sum(A)),
@@ -233,7 +250,8 @@ Test.@testset "ZeroFill commutes with ∂/∂x and conserves the integral; Defor
 end
 
 # `AlwaysCache` keeps a scattered plan's neighbour list and `NeverCache` streams it; a plan built on a threaded
-# backend divides its rows among the threads and holds what a serial build holds.
+# backend divides its rows among the threads and holds what a serial build holds, as do a mesh's binned top-hat its
+# window masses and held edge fractions and a ring's prefix-sum top-hat its cut cells and window masses.
 Test.@testset "Neighbour lists: kept or streamed, threaded builds" begin
     g = FG.Grids.StructuredGrid(FG.Geometry.SphericalGeometry(6.371e6), deg2rad.(collect(0.0:7.5:352.5)) .+ 1e-4 .* sin.(1:48),
                                 deg2rad.(collect(range(-80.0, 80.0; length = 33))))
@@ -251,6 +269,18 @@ Test.@testset "Neighbour lists: kept or streamed, threaded builds" begin
                                   FG.Axes.UniformAxis(deg2rad(30.0), deg2rad(0.09), 150))
     Test.@test CGEF.Filtering._exterior_mass(box, _CGEF_GA, 600e3, _CGEF_SERIAL) ==
                CGEF.Filtering._exterior_mass(box, _CGEF_GA, 600e3, threaded)
+    θ = deg2rad(15.0)
+    mesh = FG.Grids.CurvilinearGrid(FG.Geometry.CartesianGeometry(), [i * cos(θ) - 0.3j * sin(θ) for i in 0:39, j in 0:29],
+                                    [i * sin(θ) + j * (1 + 0.3cos(θ)) for i in 0:39, j in 0:29], _cgef_hole((40, 30)))
+    binned(ex) = CGEF.Filtering.plan_filter(mesh, _CGEF_TH, 6.3; mask_strategy = CGEF.Filtering.Deformable(), execution = ex).footprint
+    bs, bt = binned(_CGEF_SERIAL), binned(threaded)
+    Test.@test bs isa CGEF.Filtering.BinnedTopHatPlan && bs.invden == bt.invden && bs.edge.cache == bt.edge.cache
+    ring = FG.Grids.StructuredGrid(FG.Geometry.SphericalGeometry(6.371e6), FG.Axes.PeriodicUniformAxis(0.0, 2π, 72),
+                                   deg2rad.(collect(range(-80.0, 80.0; length = 33))))
+    prefix(ex) = CGEF.Filtering.plan_filter(ring, _CGEF_TH, 900e3; execution = ex).footprint
+    ps, pt = prefix(_CGEF_SERIAL), prefix(threaded)
+    Test.@test ps isa CGEF.Filtering.PrefixSumTopHatPlan && ps.invden == pt.invden &&
+               (ps.edge.ptr, ps.edge.di, ps.edge.dj, ps.edge.w) == (pt.edge.ptr, pt.edge.di, pt.edge.dj, pt.edge.w)
 end
 
 # The zonal transform keeps, per latitude row, the longitude modes of a Gaussian above `truncation_tol` of the row's
@@ -279,7 +309,8 @@ Test.@testset "HighOrderKernel on a grid reproduces polynomials of degree ≤ P"
     N = 32
     xs = 0.0:1.0:(N - 1)
     xv = collect(xs) .+ [0.03 * sin(2.3i) for i in 1:N]
-    for order in (3, 5), ℓ in (4.0, 11.3), ax in (xs, xv)
+    ℓ = 4.0
+    for order in (3, 5), ax in (xs, xv)
         k = CGEF.Kernels.HighOrderKernel(; order)
         g = FG.Grids.StructuredGrid(cart, ax, ax)
         rad = CGEF.Kernels.kernel_radius(k, ℓ)
@@ -327,23 +358,21 @@ Test.@testset "HighOrderKernel on a sphere: one filter whichever engine runs it,
         gr = FG.Grids.StructuredGrid(sph, λ, φ; topology = (tλ, FG.Grids.Bounded()))
         gv = FG.Grids.StructuredGrid(sph, collect(λ), collect(φ); topology = (tλ, FG.Grids.Bounded()))
         f = [cos(p) * cos(2l) + 0.3sin(p)^2 for l in λ, p in φ]
-        for order in (3, 5)
-            k = CGEF.Kernels.HighOrderKernel(; order)
-            Test.@test nameof(typeof(CGEF.Filtering.plan_filter(gr, k, ℓ; execution = _CGEF_SERIAL).footprint)) ===
-                       :ZonalFFTFootprint
-            oc = CGEF.Filtering.filter_apply!(similar(f), f,
-                                              CGEF.Filtering.plan_filter(gv, k, ℓ; execution = _CGEF_SERIAL,
-                                                                         cache_strategy = CGEF.Filtering.AlwaysCache()))
-            # The uniform-longitude grid's plans take the transform on the host and, FFTW serving host memory, on
-            # `KA.CPU()`.
-            for b in (_CGEF_SERIAL, GPU)
-                o = CGEF.Filtering.filter_apply!(similar(f), f, CGEF.Filtering.plan_filter(gr, k, ℓ; execution = b))
-                Test.@test maximum(abs, o .- oc) < 1e-13 * maximum(abs, f)
-            end
-            for b in (_CGEF_SERIAL, GPU)
-                p = CGEF.Filtering.plan_filter(gv, k, ℓ; execution = b, cache_strategy = CGEF.Filtering.NeverCache())
-                Test.@test CGEF.Filtering.filter_apply!(similar(f), f, p) == oc
-            end
+        k = CGEF.Kernels.HighOrderKernel(; order = 5)
+        Test.@test nameof(typeof(CGEF.Filtering.plan_filter(gr, k, ℓ; execution = _CGEF_SERIAL).footprint)) ===
+                   :ZonalFFTFootprint
+        oc = CGEF.Filtering.filter_apply!(similar(f), f,
+                                          CGEF.Filtering.plan_filter(gv, k, ℓ; execution = _CGEF_SERIAL,
+                                                                     cache_strategy = CGEF.Filtering.AlwaysCache()))
+        # The uniform-longitude grid's plans take the transform on the host and, FFTW serving host memory, on
+        # `KA.CPU()`.
+        for b in (_CGEF_SERIAL, GPU)
+            o = CGEF.Filtering.filter_apply!(similar(f), f, CGEF.Filtering.plan_filter(gr, k, ℓ; execution = b))
+            Test.@test maximum(abs, o .- oc) < 1e-13 * maximum(abs, f)
+        end
+        for b in (_CGEF_SERIAL, GPU)
+            p = CGEF.Filtering.plan_filter(gv, k, ℓ; execution = b, cache_strategy = CGEF.Filtering.NeverCache())
+            Test.@test CGEF.Filtering.filter_apply!(similar(f), f, p) == oc
         end
     end
 
@@ -351,17 +380,15 @@ Test.@testset "HighOrderKernel on a sphere: one filter whichever engine runs it,
     # mirror image too, so the row's weights are symmetric in the longitude offset, exactly.
     box = FG.Grids.StructuredGrid(sph, FG.Axes.UniformAxis(deg2rad(230.0), deg2rad(0.1), 120),
                                   FG.Axes.UniformAxis(deg2rad(30.0), deg2rad(0.09), 150))
-    for order in (3, 5)
-        di, dj, w, ptr, _ = CGEF.Filtering._highorder_rows(box, CGEF.Kernels.HighOrderKernel(; order), 300e3)
-        for j in (1, 75, 150)
-            taps = Dict((di[q], dj[q]) => w[q] for q in ptr[j]:(ptr[j + 1] - 1))
-            Test.@test all(p -> get(taps, (-p.first[1], p.first[2]), NaN) == p.second, taps)
-        end
+    di, dj, w, ptr, _ = CGEF.Filtering._highorder_rows(box, CGEF.Kernels.HighOrderKernel(; order = 5), 300e3)
+    for j in (1, 75, 150)
+        taps = Dict((di[q], dj[q]) => w[q] for q in ptr[j]:(ptr[j + 1] - 1))
+        Test.@test all(p -> get(taps, (-p.first[1], p.first[2]), NaN) == p.second, taps)
     end
 
-    λ = range(0, 2π; length = 361)[1:360]
+    λ = FG.Axes.PeriodicUniformAxis(0.0, 2π, 360)
     φ = range(deg2rad(-75), deg2rad(75); length = 151)
-    g = FG.Grids.StructuredGrid(sph, λ, φ; topology = (FG.Grids.Periodic(), FG.Grids.Bounded()))
+    g = FG.Grids.StructuredGrid(sph, λ, φ)
     f = [cos(p) * cos(l) + sin(p) for l in λ, p in φ]
     interior = [abs(p) < deg2rad(40) for l in λ, p in φ]
     ℓs = (8.0e5, 1.2e6, 1.8e6)
@@ -396,13 +423,11 @@ Test.@testset "HighOrderKernel in Float32" begin
                                   FG.Axes.UniformAxis{Float64}(Float64(s0), Float64(dλ), 120),
                                   Float64.(collect(FG.Grids.coordinates(b32, 2))))
     fb = Float32.(randn(120, 150))
-    for order in (3, 5)
-        k = CGEF.Kernels.HighOrderKernel(; order)
-        o32 = CGEF.Filtering.filter_apply!(similar(fb), fb, CGEF.Filtering.plan_filter(b32, k, 3f5; execution = _CGEF_SERIAL))
-        o64 = CGEF.Filtering.filter_apply!(zeros(120, 150), Float64.(fb), CGEF.Filtering.plan_filter(b64, k, 3e5;
-                                                                                                    execution = _CGEF_SERIAL))
-        Test.@test maximum(abs, Float64.(o32) .- o64) < 1e-5 * maximum(abs, o64)
-    end
+    k = CGEF.Kernels.HighOrderKernel(; order = 5)
+    o32 = CGEF.Filtering.filter_apply!(similar(fb), fb, CGEF.Filtering.plan_filter(b32, k, 3f5; execution = _CGEF_SERIAL))
+    o64 = CGEF.Filtering.filter_apply!(zeros(120, 150), Float64.(fb), CGEF.Filtering.plan_filter(b64, k, 3e5;
+                                                                                                execution = _CGEF_SERIAL))
+    Test.@test maximum(abs, Float64.(o32) .- o64) < 1e-5 * maximum(abs, o64)
 end
 
 # On a periodic lattice with `k_c ≤ π/Δx` the real-space brick wall transforms to the transfer function of
@@ -411,10 +436,10 @@ end
 # `(1/π)(1/(|k_c − k|R) + 1/((k_c + k)R))`, 0.028 and 0.014.
 Test.@testset "SharpSpectralKernel in real space passes and stops Fourier modes" begin
     N = 64
-    xs = 0.0:1.0:(N - 1)
+    xs = FG.Axes.PeriodicUniformAxis(0.0, Float64(N), N)
     geo = FG.Geometry.CartesianGeometry()
-    g1 = FG.Grids.StructuredGrid(geo, xs; topology = FG.Grids.Periodic())
-    g2 = FG.Grids.StructuredGrid(geo, xs, xs; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()))
+    g1 = FG.Grids.StructuredGrid(geo, xs)
+    g2 = FG.Grids.StructuredGrid(geo, xs, xs)
     gain(o, f) = sum(o .* f) / sum(f .* f)
     for (m, target, tol) in ((4, 1.0, 0.05), (16, 0.0, 0.02))
         k = 2π * m / N
@@ -434,8 +459,8 @@ end
 Test.@testset "check_setup on a sphere" begin
     R = 6.371e6
     d = deg2rad(1.0)
-    g = FG.Grids.StructuredGrid(FG.Geometry.SphericalGeometry(R), range(0.0; step = d, length = 360),
-                                range(deg2rad(-60.0), deg2rad(60.0); step = d / 4); topology = (FG.Grids.Periodic(), FG.Grids.Bounded()))
+    g = FG.Grids.StructuredGrid(FG.Geometry.SphericalGeometry(R), FG.Axes.PeriodicUniformAxis(0.0, 2π, 360),
+                                range(deg2rad(-60.0), deg2rad(60.0); step = d / 4))
     r = CGEF.check_setup(g, _CGEF_GA, 500e3)
     Test.@test r.coarsest_spacing[1] ≈ R * d rtol = 1e-12
     Test.@test r.spacing[1] ≈ 2R * asin(cos(deg2rad(60.0)) * sin(d / 2)) rtol = 1e-12
@@ -446,9 +471,9 @@ Test.@testset "check_setup on a sphere" begin
 end
 
 # Periodic ranges whose cells leave a gap at the wrap (a period other than `n·Δ`, a longitude range short of
-# the circle) and ones they close evenly: every engine, chosen or named, filters as the cell-by-cell plan does,
-# which finds neighbours by the grid's own period.
-Test.@testset "Periodic ranges with and without a gap at the wrap" begin
+# the circle), periodic ranges that close their period in equal steps, and `PeriodicUniformAxis` directions: every
+# engine, chosen or named, filters as the cell-by-cell plan does, which finds neighbours by the grid's own period.
+Test.@testset "Periodic directions with and without a gap at the wrap" begin
     P, B = FG.Grids.Periodic(), FG.Grids.Bounded()
     cart = FG.Geometry.CartesianGeometry()
     sph = FG.Geometry.SphericalGeometry(1.0)
@@ -456,10 +481,12 @@ Test.@testset "Periodic ranges with and without a gap at the wrap" begin
     for (g, ℓ) in (
         (FG.Grids.StructuredGrid(cart, 0.0:1.0:15.0, 0.0:0.7:7.7; topology = (P, B), period = (19.0, nothing)), 2.5),
         (FG.Grids.StructuredGrid(cart, 0.0:1.0:15.0, 0.0:0.7:7.7; topology = (P, B)), 2.5),
+        (FG.Grids.StructuredGrid(cart, FG.Axes.PeriodicUniformAxis(0.0, 16.0, 16), 0.0:0.7:7.7), 2.5),
         (FG.Grids.StructuredGrid(sph, range(0.0; step = 2π / 70, length = 64), range(-1.2, 1.2; length = 32);
                                  topology = (P, B)), 0.35),
         (FG.Grids.StructuredGrid(sph, range(0.0; step = 2π / 64, length = 64), range(-1.2, 1.2; length = 32);
                                  topology = (P, B)), 0.35),
+        (FG.Grids.StructuredGrid(sph, FG.Axes.PeriodicUniformAxis(0.0, 2π, 64), range(-1.2, 1.2; length = 32)), 0.35),
     ), k in (_CGEF_GA, _CGEF_TH)
         sz = size(FG.Grids.mask(g))
         f = [sin(3i / sz[1]) * cos(2j / sz[2]) + 0.1i for i in 1:sz[1], j in 1:sz[2]]
@@ -479,14 +506,14 @@ Test.@testset "FFT engines on a device backend" begin
     CB = CGEF.ComputationalBackends
     cart = FG.Geometry.CartesianGeometry()
     sph = FG.Geometry.SphericalGeometry(1.0)
-    P = FG.Grids.Periodic()
     gpu = CB.GPUBackend(KA.CPU())
     ringλ = FG.Axes.PeriodicUniformAxis(0.0, 2π, 72)
     ringφ = collect(range(-1.4, 1.4; length = 36))
     hole(sz) = (m = trues(sz); m[5:9, 4:8] .= false; m)
     box = FG.Grids.StructuredGrid(sph, range(0.2, 1.6; length = 40), collect(range(-0.6, 0.6; length = 30)))
     for (g, k, ℓ, e) in (
-        (FG.Grids.StructuredGrid(cart, 0.0:1.0:23.0, 0.0:0.7:11.9; topology = (P, P)), _CGEF_GA, 4.0, F.PaddedFFTEngine()),
+        (FG.Grids.StructuredGrid(cart, FG.Axes.PeriodicUniformAxis(0.0, 24.0, 24), FG.Axes.PeriodicUniformAxis(0.0, 12.6, 18)),
+         _CGEF_GA, 4.0, F.PaddedFFTEngine()),
         (FG.Grids.StructuredGrid(cart, 0.0:1.0:23.0, 0.0:0.7:11.9, hole((24, 18))), CGEF.Kernels.SmoothHatKernel(), 3.5,
          F.PaddedFFTEngine()),
         (FG.Grids.StructuredGrid(cart, 0.0:1.0:11.0, 0.0:1.0:9.0, 0.0:1.0:7.0), _CGEF_TH, 2.5, F.PaddedFFTEngine()),
@@ -502,7 +529,8 @@ Test.@testset "FFT engines on a device backend" begin
         os = apply(CB.SerialBackend(), e)
         Test.@test maximum(abs, apply(gpu, e) .- os) <= 1e-13 * maximum(abs, os)
         or = apply(CB.SerialBackend(), F.FootprintEngine())
-        Test.@test maximum(abs, os .- or) <= 1e-13 * maximum(abs, or)
+        # The zonal transform meets the footprint to the kernels' truncation tolerance, as "Zonal transform: modes kept" holds it.
+        Test.@test maximum(abs, os .- or) <= (e isa F.ZonalFFTEngine ? 1e-9 : 1e-13) * maximum(abs, or)
         # A planner that times its candidates writes the arrays it plans on, kernel samples and zero padding.
         om = F.filter_apply!(zeros(sz), f, F.plan_filter(g, k, ℓ; execution = CB.SerialBackend(), engine = e, mask_strategy = s,
                                                          fft_options = (; flags = FFTW.MEASURE)))

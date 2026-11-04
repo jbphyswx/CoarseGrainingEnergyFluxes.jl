@@ -194,12 +194,30 @@ end
     return oc
 end
 
+# The window mass of every output plane, the planes split among `backend`'s threads; `edge` the cut cells' taps
+# over the mass `V`, or `nothing`.
+function _prefixsum3d_mass!(den, P, V, wcell, edge, dj_lim, dk_lim, periodic, backend)
+    Nx, Ny, Nz = size(den)
+    planes = CartesianIndices((Ny, Nz))
+    _share_run(backend, 1:(Ny * Nz)) do qs
+        for q in qs
+            jk = Tuple(@inbounds planes[q])
+            oc = view(den, :, jk[1], jk[2])
+            _prefixsum3d_plane!(oc, P, wcell, dj_lim, dk_lim, periodic, Nx, Ny, Nz, jk[1], jk[2])
+            _prefixsum3d_edge!(oc, V, edge, periodic, Nx, Ny, Nz, jk[1], jk[2])
+        end
+        return nothing
+    end
+    return den
+end
+
 function _build_prefixsum_tophat_3d(
     grid::FlowGeometries.Grids.StructuredGrid{T,G,3},
     kernel::Kernels.TopHatKernel{Kernels.CellCentre},
     scale::T;
     mask_strategy::AbstractMaskStrategy = ZeroFill(),
     scratch::Union{Nothing,PrefixSum3DScratch} = nothing,
+    execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.SerialBackend(),
     kwargs...,
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.CartesianGeometry{T}}
     Nx, Ny, Nz = FlowGeometries.Grids.size_tuple(grid)
@@ -235,14 +253,10 @@ function _build_prefixsum_tophat_3d(
             mass[i, j, k] = FlowGeometries.Grids.isactive(grid, i, j, k) ? one(T) : zero(T)
         end
     end
-    P = sc.prefix
     _prefixsum3d_fill!(sc, mass, grid, false)
-    den = zeros(T, Nx, Ny, Nz)
-    for k in 1:Nz, j in 1:Ny
-        oc = view(den, :, j, k)
-        _prefixsum3d_plane!(oc, P, wcell, dj_lim, dk_lim, periodic, Nx, Ny, Nz, j, k)
-    end
-    exterior = zerofill ? _exterior_mass(grid, kernel, scale) : nothing
+    den = _prefixsum3d_mass!(zeros(T, Nx, Ny, Nz), sc.prefix, nothing, wcell, nothing, dj_lim, dk_lim, periodic,
+                             _build_share(execution))
+    exterior = zerofill ? _exterior_mass(grid, kernel, scale, execution) : nothing
     # The scan sums cells, and the exterior mass is a measure, so it enters divided by the cell volume.
     exterior === nothing || (den .+= exterior ./ FlowGeometries.Grids.area(grid, 1, 1, 1))
     @inbounds for k in 1:Nz, j in 1:Ny, i in 1:Nx
@@ -259,7 +273,8 @@ end
 
 The 3-D prefix-sum top-hat with each cell weighted by its fraction inside the ball: per `(dj, dk)` the
 half-width of the cells wholly inside about the target, and a tap for every cell the ball's boundary cuts.
-`ZeroFill` divides by the ball's measure where a window leaves the grid, and by the summed weights elsewhere.
+`ZeroFill` divides by the ball's measure where a window leaves the grid, and by the summed weights elsewhere. The
+window masses are built on `execution`'s threads.
 """
 function _build_prefixsum_tophat_3d(
     grid::FlowGeometries.Grids.StructuredGrid{T,G,3},
@@ -267,6 +282,7 @@ function _build_prefixsum_tophat_3d(
     scale::T;
     mask_strategy::AbstractMaskStrategy = ZeroFill(),
     scratch::Union{Nothing,PrefixSum3DScratch{T,<:Any,<:AbstractArray}} = nothing,
+    execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.SerialBackend(),
     kwargs...,
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.CartesianGeometry{T}}
     Nx, Ny, Nz = FlowGeometries.Grids.size_tuple(grid)
@@ -312,14 +328,9 @@ function _build_prefixsum_tophat_3d(
             mass[i, j, k] = FlowGeometries.Grids.isactive(grid, i, j, k) ? one(T) : zero(T)
         end
     end
-    P = sc.prefix
     _prefixsum3d_fill!(sc, mass, grid, false)
-    den = zeros(T, Nx, Ny, Nz)
-    for k in 1:Nz, j in 1:Ny
-        oc = view(den, :, j, k)
-        _prefixsum3d_plane!(oc, P, wcell, dj_lim, dk_lim, periodic, Nx, Ny, Nz, j, k)
-        _prefixsum3d_edge!(oc, sc.cell_values, edge, periodic, Nx, Ny, Nz, j, k)
-    end
+    den = _prefixsum3d_mass!(zeros(T, Nx, Ny, Nz), sc.prefix, sc.cell_values, wcell, edge, dj_lim, dk_lim, periodic,
+                             _build_share(execution))
     # The scan sums cells, so the support's measure enters in cells.
     zerofill && _full_support(grid, kernel, scale) &&
         fill!(den, _support_measure(grid, kernel, scale, 1) / FlowGeometries.Grids.area(grid, 1, 1, 1))
