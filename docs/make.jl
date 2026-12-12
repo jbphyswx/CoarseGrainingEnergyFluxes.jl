@@ -14,7 +14,7 @@ Documenter.makedocs(;
     # it passed Documenter's hard size threshold, which is a page nobody scrolls as much as a build
     # failure.
     format = Documenter.HTML(; size_threshold = 400 * 1024, size_threshold_warn = 250 * 1024),
-    checkdocs = :exports,
+    checkdocs = :all,
     pages = [
         "Home" => "index.md",
         "Theory" => "theory.md",

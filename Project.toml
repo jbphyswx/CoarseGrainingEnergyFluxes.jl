@@ -6,13 +6,6 @@ authors = ["Jordan Benjamin"]
 [workspace]
 projects = ["test", "docs"]
 
-[sources]
-ComputationalBackends = { url = "https://github.com/jbphyswx/ComputationalBackends.jl" }
-FlowGeometries = { url = "https://github.com/jbphyswx/FlowGeometries.jl" }
-FlowTransformBindings = { url = "https://github.com/jbphyswx/FlowTransformBindings.jl.git" }
-NUFSHT = { url = "https://github.com/jbphyswx/NUFSHT.jl" }
-SpectralBackends = { url = "https://github.com/jbphyswx/SpectralBackends.jl" }
-
 [deps]
 ComputationalBackends = "5c6e2104-4040-447f-8fc0-66ec2223b019"
 FlowGeometries = "0ccd6995-f618-4175-b01e-f437d0cb4974"
@@ -36,6 +29,13 @@ OhMyThreads = "67456a42-1dca-4109-a031-0a68de7e3ad5"
 Quickhull = "baca2653-9c88-49d2-a488-12dbf25fc4fb"
 SharedArrays = "1a1011a3-84de-559e-8e89-a11a2f7dc383"
 SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
+
+[sources]
+ComputationalBackends = {rev = "main", url = "https://github.com/jbphyswx/ComputationalBackends.jl"}
+FlowGeometries = {rev = "main", url = "https://github.com/jbphyswx/FlowGeometries.jl"}
+FlowTransformBindings = {rev = "main", url = "https://github.com/jbphyswx/FlowTransformBindings.jl.git"}
+NUFSHT = {url = "https://github.com/jbphyswx/NUFSHT.jl"}
+SpectralBackends = {rev = "main", url = "https://github.com/jbphyswx/SpectralBackends.jl"}
 
 [extensions]
 CoarseGrainingEnergyFluxesAbstractFFTsDistributedExt = ["AbstractFFTs", "Distributed", "SharedArrays"]
@@ -77,8 +77,6 @@ StaticArrays = "1.9"
 Test = "1"
 julia = "1.11"
 
-# NUFSHT is also listed here so its `[sources]` git URL is honored (Pkg requires a source's package to
-# appear in `deps`/`extras`); it remains an optional weakdep loaded only via its extension.
 [extras]
 NUFSHT = "e99b67a3-9706-455a-90e2-85b195a33206"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"

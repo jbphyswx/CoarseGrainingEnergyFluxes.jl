@@ -10,16 +10,16 @@ Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 SpectralBackends = "289ded02-b044-41b2-8b2d-71f2a47755d1"
 Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 
+[sources]
+CoarseGrainingEnergyFluxes = {path = ".."}
+ComputationalBackends = {rev = "main", url = "https://github.com/jbphyswx/ComputationalBackends.jl"}
+FlowGeometries = {rev = "main", url = "https://github.com/jbphyswx/FlowGeometries.jl"}
+FlowTransformBindings = {rev = "main", url = "https://github.com/jbphyswx/FlowTransformBindings.jl.git"}
+SpectralBackends = {rev = "main", url = "https://github.com/jbphyswx/SpectralBackends.jl"}
+
 [compat]
 CoarseGrainingEnergyFluxes = "0.1"
 DelaunayTriangulation = "1"
 FINUFFT = "3"
 NearestNeighbors = "0.4"
 julia = "1.11"
-
-[sources]
-CoarseGrainingEnergyFluxes = { path = ".." }
-ComputationalBackends = { url = "https://github.com/jbphyswx/ComputationalBackends.jl" }
-FlowGeometries = { url = "https://github.com/jbphyswx/FlowGeometries.jl" }
-FlowTransformBindings = { url = "https://github.com/jbphyswx/FlowTransformBindings.jl.git" }
-SpectralBackends = { url = "https://github.com/jbphyswx/SpectralBackends.jl" }
