@@ -17,6 +17,7 @@ StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 
 [weakdeps]
 AbstractFFTs = "621f4979-c628-5d54-868e-fcf4e3e8185c"
+Bessels = "0e736298-9ec6-45e8-9647-e4fc86a2fe38"
 CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
 DelaunayTriangulation = "927a84f5-c5f4-47a5-9785-b46e178433df"
 Distributed = "8ba89e20-285c-5b6f-9357-94700520ee1b"
@@ -34,12 +35,13 @@ SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 ComputationalBackends = {rev = "main", url = "https://github.com/jbphyswx/ComputationalBackends.jl"}
 FlowGeometries = {rev = "main", url = "https://github.com/jbphyswx/FlowGeometries.jl"}
 FlowTransformBindings = {rev = "main", url = "https://github.com/jbphyswx/FlowTransformBindings.jl.git"}
-NUFSHT = {url = "https://github.com/jbphyswx/NUFSHT.jl"}
+NUFSHT = {rev = "main", url = "https://github.com/jbphyswx/NUFSHT.jl"}
 SpectralBackends = {rev = "main", url = "https://github.com/jbphyswx/SpectralBackends.jl"}
 
 [extensions]
 CoarseGrainingEnergyFluxesAbstractFFTsDistributedExt = ["AbstractFFTs", "Distributed", "SharedArrays"]
 CoarseGrainingEnergyFluxesAbstractFFTsExt = ["AbstractFFTs"]
+CoarseGrainingEnergyFluxesBesselsExt = ["Bessels"]
 CoarseGrainingEnergyFluxesCairoMakieExt = ["CairoMakie"]
 CoarseGrainingEnergyFluxesDelaunayTriangulationExt = "DelaunayTriangulation"
 CoarseGrainingEnergyFluxesDistributedExt = ["Distributed", "SharedArrays"]
@@ -55,6 +57,7 @@ CoarseGrainingEnergyFluxesSpecialFunctionsExt = ["SpecialFunctions"]
 
 [compat]
 AbstractFFTs = "1"
+Bessels = "0.2"
 CairoMakie = "0.15"
 ComputationalBackends = "0.1"
 DelaunayTriangulation = "1"

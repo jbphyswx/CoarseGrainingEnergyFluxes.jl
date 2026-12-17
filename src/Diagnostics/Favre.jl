@@ -121,7 +121,7 @@ function compressible_flux!(
 end
 
 """
-    compressible_flux(u, v, ρ, P, grid, kernel, scale; execution=AutoBackend(), mask_strategy=ZeroFill())
+    compressible_flux(u, v, ρ, P, grid, kernel, scale; execution=AutoBackend(), mask_strategy=ZeroFill(), method=RealSpace(), transform=AutoSpectralBackend())
         -> (; Π, Λ, pressure_dilatation, ρ̄, P̄, ũ, ṽ)
 
 The variable-density (Favre) cross-scale energy budget of Aluie (2013). Returns the three terms of that
@@ -180,13 +180,14 @@ function compressible_flux(
     execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(),
     mask_strategy::Filtering.AbstractMaskStrategy = Filtering.ZeroFill(),
     method::Filtering.AbstractFilterMethod = Filtering.RealSpace(),
+    transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
     derivative::Derivatives.AbstractDerivative = Derivatives.AutoDerivative(),
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.CartesianGeometry{T}}
     gsz = FlowGeometries.Grids.size_tuple(grid)
     for (nm, a) in (("u", u), ("v", v), ("ρ", ρ), ("P", P))
         size(a) == gsz || throw(DimensionMismatch("$nm has size $(size(a)), grid expects $gsz"))
     end
-    plan = Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method)
+    plan = Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method, transform)
     ws = FavreWorkspace(grid; execution = Filtering.plan_execution(plan))
     _require_positive_density(ρ, ws.at)
     return compressible_flux!(ws, u, v, ρ, P, grid, kernel, scale; filter_plan = plan, derivative = derivative)
@@ -514,13 +515,14 @@ function compressible_flux(
     execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(),
     mask_strategy::Filtering.AbstractMaskStrategy = Filtering.ZeroFill(),
     method::Filtering.AbstractFilterMethod = Filtering.RealSpace(),
+    transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
     derivative::Derivatives.AbstractDerivative = Derivatives.AutoDerivative(),
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.AbstractGeometry{T}}
     gsz = FlowGeometries.Grids.size_tuple(grid)
     for (nm, a) in (("u", u), ("v", v), ("w", w), ("ρ", ρ), ("P", P))
         size(a) == gsz || throw(DimensionMismatch("$nm has size $(size(a)), grid expects $gsz"))
     end
-    plan = Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method)
+    plan = Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method, transform)
     ws = Favre3DWorkspace(grid; execution = Filtering.plan_execution(plan))
     _require_positive_density(ρ, ws.at)
     return compressible_flux!(ws, u, v, w, ρ, P, grid, kernel, scale; filter_plan = plan, derivative = derivative)

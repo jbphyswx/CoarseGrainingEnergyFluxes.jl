@@ -19,10 +19,6 @@ _cgef_field(sz) = [sin(1.3 * I[1] + 0.7 * get(Tuple(I), 2, 0) + 0.4 * get(Tuple(
 _cgef_row(grid, kernel, ℓ, engine; reference = _cgef_direct_filter, rtol = 1e-11, kw...) =
     (; grid, kernel, ℓ, engine, reference, rtol, kw = (; kw...))
 
-# The cell overlap's reference in three dimensions at 40 Gauss–Legendre nodes: its 10-node ball fractions fall short
-# of the rows' `rtol`. The engines' own 10-node fractions are within 1e-10 of the ball's, those rows' `rtol`.
-_cgef_ball40(grid, kernel, ℓ, f, strategy) = _cgef_direct_filter(grid, kernel, ℓ, f, strategy, 40)
-
 # Top-hat radii here sit off every distance between cells, so no cell lies on a support boundary.
 function _cgef_cartesian_rows()
     cart = FG.Geometry.CartesianGeometry()

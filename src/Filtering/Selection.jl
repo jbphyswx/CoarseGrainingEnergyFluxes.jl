@@ -129,7 +129,8 @@ function _all_transform_engines(grid::FlowGeometries.Grids.AbstractGrid{G,T}, ke
     method isa RealSpace || return false
     resolved = _resolve_backend(get(kwargs, :execution, ComputationalBackends.AutoBackend()), grid)
     engine = get(kwargs, :engine, AutoEngine())
-    return all(s -> _engine(engine, grid, kernel, T(s), resolved) isa Union{PaddedFFTEngine,ZonalFFTEngine}, scales)
+    return all(s -> _engine(engine, grid, kernel, T(s), resolved; kwargs...) isa Union{PaddedFFTEngine,ZonalFFTEngine},
+               scales)
 end
 
 # The cache strategy a footprint was built under: whether it holds its neighbour list.
@@ -413,16 +414,36 @@ const _CartesianPoints{T,G} = Union{FlowGeometries.Grids.UnstructuredGrid{T,G}, 
 _takes_binned_tophat(grid, kernel) = false
 _takes_binned_tophat(::_CartesianPoints{T,G}, ::Kernels.TopHatKernel) where {T, G<:FlowGeometries.Geometry.AbstractCartesianGeometry{T}} = true
 
-# A kernel with a transfer cutoff over Cartesian points takes the nonuniform-FFT sum where building its plan
-# and applying it once costs fewer operations than building the neighbour list and applying it once.
-_takes_nufft_sum(grid, kernel, scale) = false
+# A kernel with a transfer cutoff over Cartesian points takes the nonuniform-FFT sum where building its plan at the
+# tolerance `tol` and applying it once costs fewer operations than building the neighbour list and applying it once.
+_takes_nufft_sum(grid, kernel, scale, transform, tol) = false
 function _takes_nufft_sum(
     grid::_CartesianPoints{T,G}, kernel::Kernels.AbstractFilterKernel, scale,
+    transform::SpectralBackends.AbstractSpectralBackend, tol,
 ) where {T, G<:FlowGeometries.Geometry.AbstractCartesianGeometry{T}}
     K = Kernels.transfer_cutoff(kernel, T(scale))
-    (K === nothing || _nufft_library(SpectralBackends.AutoSpectralBackend()) === nothing) && return false
-    transform, entries, build = _nufft_sum_ops(grid, kernel, T(scale), K)
-    return 2 * transform < build + entries
+    (K === nothing || _nufft_library(transform) === nothing) && return false
+    apply, entries, build = _nufft_sum_ops(grid, kernel, T(scale), K, _nufft_tolerance(T, tol))
+    return 2 * apply < build + entries
+end
+
+# The relative accuracy of the nonuniform-FFT sum's transforms: the one given, or the kernels' truncation tolerance.
+_nufft_tolerance(::Type{T}, ::Nothing) where {T} = Kernels.truncation_tol(T)
+_nufft_tolerance(::Type{T}, tol::Real) where {T} = T(tol)
+
+# Whether a real-space plan of `engine` on `grid` can take a NUFFT.
+_can_use_nufft(::AbstractEngine, _grid) = false
+_can_use_nufft(::NUFFTSumEngine, _grid) = true
+_can_use_nufft(::AutoEngine, ::_CartesianPoints{T,G}) where {T, G<:FlowGeometries.Geometry.AbstractCartesianGeometry{T}} = true
+
+# The keywords of a real-space `plan_filter` that its NUFFT reads: the library `transform` names and the tolerance
+# `tol`. A `tol` no engine here reads raises, as does any keyword left over.
+function _nufft_keywords(engine, grid, method, transform; tol::Union{Nothing,Real} = nothing, kwargs...)
+    isempty(kwargs) || _unused_keywords(kwargs, method)
+    tol === nothing || _can_use_nufft(engine, grid) || throw(ArgumentError(
+        "`tol` is the tolerance of the nonuniform-FFT kernel sum (`engine = NUFFTSumEngine()`); " *
+        "engine = $(nameof(typeof(engine)))() on $(nameof(typeof(grid))) takes none"))
+    return (; transform, tol)
 end
 
 """
@@ -459,18 +480,23 @@ function _nufft_sum_ops(grid, kernel, scale::T, K::T, tol::T = Kernels.truncatio
 end
 
 """
-    _select_engine(grid, kernel, scale, resolved) -> AbstractEngine
+    _select_engine(grid, kernel, scale, resolved; transform = AutoSpectralBackend(), tol = nothing) -> AbstractEngine
 
 The engine `AutoEngine` takes on the resolved backend. On a backend whose applies run in this process'
-loops: the binned top-hat and the nonuniform-FFT sum over Cartesian points; there and on a GPU backend,
-the padded and zonal transforms over rectilinear grids where an FFT library serves the backend's memory;
-each where it applies and costs fewer operations than the footprint, the footprint otherwise.
+loops: the binned top-hat and the nonuniform-FFT sum over Cartesian points, the sum on the NUFFT library
+`transform` names and at the tolerance `tol`; there and on a GPU backend, the padded and zonal transforms
+over rectilinear grids where an FFT library serves the backend's memory; each where it applies and costs
+fewer operations than the footprint, the footprint otherwise.
 [`check_setup`](@ref CoarseGrainingEnergyFluxes.Pipeline.check_setup) reports from the same choice.
 """
-function _select_engine(grid, kernel, scale, resolved::ComputationalBackends.AbstractExecutionBackend)
+function _select_engine(
+    grid, kernel, scale, resolved::ComputationalBackends.AbstractExecutionBackend;
+    transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
+    tol::Union{Nothing,Real} = nothing,
+)
     if _host_backend(resolved)
         _takes_binned_tophat(grid, kernel) && return BinnedTopHatEngine()
-        _takes_nufft_sum(grid, kernel, scale) && return NUFFTSumEngine()
+        _takes_nufft_sum(grid, kernel, scale, transform, tol) && return NUFFTSumEngine()
     end
     if _transform_backend(resolved)
         _takes_padded_fft(grid, kernel, scale, resolved) && return PaddedFFTEngine()
@@ -479,8 +505,10 @@ function _select_engine(grid, kernel, scale, resolved::ComputationalBackends.Abs
     return FootprintEngine()
 end
 
-_engine(::AutoEngine, grid, kernel, scale, resolved) = _select_engine(grid, kernel, scale, resolved)
-_engine(e::AbstractEngine, grid, kernel, scale, resolved) = e
+# The engine of a plan, of whose keywords the choice reads `transform` and `tol`.
+_engine(::AutoEngine, grid, kernel, scale, resolved; transform = SpectralBackends.AutoSpectralBackend(), tol = nothing,
+        kwargs...) = _select_engine(grid, kernel, scale, resolved; transform, tol)
+_engine(e::AbstractEngine, grid, kernel, scale, resolved; kwargs...) = e
 
 # `k` of the footprint of `engine` for the spacing tuple `sp` (`_with_spacings`), called where the
 # footprint's type is concrete; `kwargs` reach the grid's own `build_footprint`.
@@ -492,8 +520,9 @@ _build_engine(k::K, ::ZonalFFTEngine, sp, grid, kernel, scale, strategy, resolve
     k(zonal_fft_footprint(sp, grid, kernel, scale; mask_strategy = strategy, execution = resolved, fft_options))
 _build_engine(k::K, ::BinnedTopHatEngine, _, grid, kernel, scale, strategy, resolved; kwargs...) where {K} =
     k(binned_tophat_plan(grid, kernel, scale; mask_strategy = strategy, kwargs...))
-_build_engine(k::K, ::NUFFTSumEngine, _, grid, kernel, scale, strategy, resolved; kwargs...) where {K} =
-    nufft_sum_footprint(k, grid, kernel, scale; mask_strategy = strategy, execution = resolved)
+_build_engine(k::K, ::NUFFTSumEngine, _, grid, kernel, scale, strategy, resolved;
+              transform = SpectralBackends.AutoSpectralBackend(), tol = nothing, kwargs...) where {K} =
+    nufft_sum_footprint(k, grid, kernel, scale; mask_strategy = strategy, execution = resolved, transform, tol)
 _build_engine(k::K, ::FootprintEngine, ::Nothing, grid, kernel, scale, strategy, resolved; kwargs...) where {K} =
     k(build_footprint(grid, kernel, scale; kwargs...))
 _build_engine(k::K, ::FootprintEngine, sp::Tuple, grid, kernel, scale, strategy, resolved; kwargs...) where {K} =
@@ -547,7 +576,8 @@ end
 
 The plan for a grid with no rectilinear or curvilinear engine of its own; `method` defaults to
 [`_default_method`](@ref). In real space a flat-cell grid (see [`_is_flat_cell`](@ref)) has the node
-CSR engine over its own ball query, and any other grid raises. Under `method = Spectral()` the grid is
+CSR engine over its own ball query, and any other grid raises; `transform` there names the NUFFT library of
+the nonuniform-FFT sum ([`NUFFTSumEngine`](@ref)) and `tol` its tolerance. Under `method = Spectral()` the grid is
 filtered over its cells by the nonuniform transform of its geometry: NUFFT for a Cartesian one, NUFSHT
 for a spherical one.
 
@@ -569,29 +599,41 @@ function plan_filter(
     method isa Spectral && return spectral_filter_plan(
         transform, grid, kernel, scale; mask_strategy = mask_strategy, execution = execution, kwargs...,
     )
-    isempty(kwargs) || _unused_keywords(kwargs, method)
+    nufft_keywords = _nufft_keywords(engine, grid, method, transform; kwargs...)
     _check_backend_compatible(grid, execution)
     resolved = _resolve_backend(execution, grid)
-    return _physical_plan(resolved, engine, grid, kernel, scale, mask_strategy, (; execution = resolved))
+    return _physical_plan(resolved, engine, grid, kernel, scale, mask_strategy, (; execution = resolved, nufft_keywords...))
 end
 
 # The real-space plan on the resolved backend, behind a function barrier: `_resolve_backend` reads the
-# thread count. `kw` reaches the grid's own `build_footprint`.
+# thread count. `kw` reaches the engine's choice and its builder.
 _physical_plan(
     resolved::ComputationalBackends.AbstractExecutionBackend, engine::AbstractEngine, grid, kernel, scale,
     mask_strategy::AbstractMaskStrategy, kw::NamedTuple,
-) = _engine_plan(_engine(engine, grid, kernel, scale, resolved), resolved, grid, kernel, scale, mask_strategy, kw)
+) = _engine_plan(_engine(engine, grid, kernel, scale, resolved; kw...), resolved, grid, kernel, scale, mask_strategy, kw)
 
 # The plan of the engine `e` the selection chose, which `AutoEngine` reads from values: a barrier, inside
 # which the footprint is built and wrapped once per spacing tuple, each call on concrete types.
 _engine_plan(
     e::AbstractEngine, resolved::ComputationalBackends.AbstractExecutionBackend, grid, kernel, scale,
     mask_strategy::AbstractMaskStrategy, kw::NamedTuple,
-) = _with_spacings(grid) do sp
-    _build_engine(e, sp, grid, kernel, scale, mask_strategy, resolved; kw...) do fp
-        PhysicalFilterPlan(prepare_workspace(resolved, grid, fp), grid, mask_strategy, kernel, scale, resolved)
+) = _engine_plan_on(e, _plan_backend(e, resolved, grid), grid, kernel, scale, mask_strategy, kw)
+
+_engine_plan_on(e::AbstractEngine, b, grid, kernel, scale, mask_strategy::AbstractMaskStrategy, kw::NamedTuple) =
+    _with_spacings(grid) do sp
+        _build_engine(e, sp, grid, kernel, scale, mask_strategy, b; kw..., execution = b) do fp
+            PhysicalFilterPlan(prepare_workspace(b, grid, fp), grid, mask_strategy, kernel, scale, b)
+        end
     end
-end
+
+# The engines whose applies run in one process's loops. Under a process backend their plan is built for the
+# process's own backend, which computes the whole field: the caller's under `DistributedBackend`, every rank's under
+# `MPIBackend`, whose ranks each hold the field.
+const _OneProcessEngine = Union{PaddedFFTEngine, ZonalFFTEngine, BinnedTopHatEngine, NUFFTSumEngine}
+_plan_backend(::AbstractEngine, b, grid) = b
+_plan_backend(::_OneProcessEngine,
+              b::Union{ComputationalBackends.AbstractDistributedBackend, ComputationalBackends.AbstractMPIBackend}, grid) =
+    _resolve_backend(ComputationalBackends.local_backend(b), grid)
 
 # A curvilinear grid's real-space engine is the scattered per-point footprint, whose neighbour cache
 # `cache_strategy` controls.
@@ -612,11 +654,11 @@ function plan_filter(
         # Over its cells as a node set (engines/NodeSpectral).
         return spectral_filter_plan(transform, grid, kernel, scale; mask_strategy = mask_strategy, execution = execution, kwargs...)
     end
-    isempty(kwargs) || _unused_keywords(kwargs, method)
+    nufft_keywords = _nufft_keywords(engine, grid, method, transform; kwargs...)
     resolved = _resolve_backend(execution, grid)
     _check_backend_compatible(grid, execution)
     return _physical_plan(resolved, engine, grid, kernel, scale, mask_strategy,
-                          (; cache_strategy = cache_strategy, execution = resolved))
+                          (; cache_strategy = cache_strategy, execution = resolved, nufft_keywords...))
 end
 
 """

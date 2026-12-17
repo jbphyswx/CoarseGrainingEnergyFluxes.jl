@@ -3,7 +3,7 @@
 
 _cgef_same_result(a, b) = isequal(a.Π, b.Π) && isequal(a.cumulative_energy, b.cumulative_energy) &&
                           isequal(a.filtering_spectrum, b.filtering_spectrum)
-_cgef_device_result(a, b, n) = isequal(a.Π, b.Π) && _cgef_device_energies(a, b, n)
+_cgef_device_result(a, b, n) = _cgef_device_map(a.Π, b.Π) && _cgef_device_energies(a, b, n)
 
 Test.@testset "Pipeline batches equal the per-slice sweep" begin
     P = CGEF.Pipeline

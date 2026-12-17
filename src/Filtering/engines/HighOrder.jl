@@ -83,6 +83,8 @@ The isotropic form, `G(|e|)` with limb amplitudes `amps`. A cell is taken as the
 """
 struct RadialSupport{L, T<:AbstractFloat}
     amps::NTuple{L,T}
+    # At least one limb: an empty tuple names no `T`.
+    RadialSupport(amps::Tuple{T,Vararg{T}}) where {T<:AbstractFloat} = new{length(amps),T}(amps)
 end
 
 # The form a `HighOrderKernel` takes on a grid's geometry: the product where the plane gives axes, the
@@ -196,8 +198,10 @@ end
     return map(W, Tuple(FlowGeometries.Geometry.normal_coordinates(geo, map(W, a), map(W, b))))
 end
 
-# Whether a cell of measure `A` at normal coordinates `e` (in `W`) meets the support of half-width `h`, and its size.
-@inline function _ho_cell(sup, e::NTuple{D,W}, A::T, h::T) where {D,W,T}
+# Whether a cell of measure `A` at normal coordinates `e` meets the support of half-width `h`, tested in `e`'s
+# precision, and its size.
+@inline function _ho_cell(sup, e::NTuple{D,AbstractFloat}, A::T, h::T) where {D,T}
+    W = eltype(e)
     x = _cell_size(sup, A, Val(D))
     return _ho_meets(sup, e, map(W, x), W(h)), x
 end

@@ -107,14 +107,6 @@ function CGEF.Filtering.distributed_filter_field!(
     return copyto!(out, SharedArrays.sdata(ws.out))
 end
 
-CGEF.Filtering.distributed_filter_field!(
-    out::AbstractArray, field::AbstractArray, grid::FlowGeometries.Grids.AbstractGrid,
-    kernel::CGEF.Kernels.AbstractFilterKernel, scale::AbstractFloat,
-    mask_strategy::CGEF.Filtering.AbstractMaskStrategy, fp,
-) = throw(ArgumentError(
-    "DistributedBackend divides the real-space footprints among workers; the $(nameof(typeof(fp))) engine " *
-    "runs in one process. Name a footprint engine (`engine = FootprintEngine()`) or plan with a local backend."))
-
 _passes!(ws, strategy, ::Val{n}, ::Val{n}) where {n} = _pass!(ws, strategy, Val(n))
 
 function _passes!(ws, strategy, ::Val{p}, ::Val{n}) where {p,n}
@@ -260,9 +252,9 @@ Base.show(io::IO, plan::DistributedNUFFTFilterPlan) = print(io, "DistributedNUFF
 # A future's value lives on the worker that computed it, so `fetch` there returns the worker's own
 # grid plan and buffers.
 
-function _part_plan(nufft, grid, backend, batch, block::UnitRange{Int}, reach)
+function _part_plan(nufft, grid, backend, batch, block::UnitRange{Int}, box, tol)
     gp = CGEF.Filtering._nufft_grid_plan(nufft, grid; execution = backend, batch = batch, points = collect(block),
-                                         box = CGEF.Filtering._NodeBox(reach))
+                                         box = box, tol = tol)
     sc = CGEF.Filtering._nufft_scratch(gp)
     T = eltype(gp.weights)
     n = length(block)
@@ -375,9 +367,11 @@ _shared(::Type{T}, dims, pids) where {T} =
     (s = SharedArrays.SharedArray{T}(dims; pids = pids); fill!(s, zero(T)); s)
 
 function CGEF.Filtering.distributed_nufft_grid_plan(
-    nufft, grid::FlowGeometries.Grids.UnstructuredGrid{T,G,D}, reach::T;
+    nufft, grid::FlowGeometries.Grids.UnstructuredGrid{T,G,D};
     execution::CGEF.ComputationalBackends.AbstractDistributedBackend,
     batch::Union{Nothing,Integer} = nothing,
+    box::Union{CGEF.Filtering._NodeBox,CGEF.Filtering._ModeCounts},
+    tol::Union{Nothing,Real} = nothing,
 ) where {T<:AbstractFloat, G, D}
     ws = Distributed.workers()
     nw = length(ws)
@@ -385,7 +379,7 @@ function CGEF.Filtering.distributed_nufft_grid_plan(
     nw <= npts || throw(ArgumentError("$npts points cannot be divided among $nw workers"))
     inner = CGEF.ComputationalBackends.local_backend(execution)
     blocks = [CGEF.Filtering._share_block(k, nw, npts) for k in 1:nw]
-    parts = [Distributed.remotecall(_part_plan, w, nufft, grid, inner, batch, blocks[k], reach)
+    parts = [Distributed.remotecall(_part_plan, w, nufft, grid, inner, batch, blocks[k], box, tol)
              for (k, w) in enumerate(ws)]
     # Every build has finished, and a worker's failure is raised here, before any array is shared.
     modes = Vector{NTuple{D,Int}}(undef, nw)

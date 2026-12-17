@@ -77,8 +77,8 @@ from it by a transport divergence; the two share a spatial mean on a homogeneous
 qualitatively as well as quantitatively" on an inhomogeneous or masked one (Aluie 2011; Aluie, Hecht &
 Vallis 2018).
 
-`Z` is [`tracer_variance_flux`](@ref) with `θ = ω` from [`vorticity!`](@ref); on a sphere
-`vector_filter` and `transform` choose how it filters the vector `u ω`. `derivative` takes `∇ω̄` as the
+`Z` is [`tracer_variance_flux`](@ref) with `θ = ω` from [`vorticity!`](@ref), whose `transform` it takes; on a
+sphere `vector_filter` chooses how it filters the vector `u ω`. `derivative` takes `∇ω̄` as the
 tracer flux takes `∇θ̄`. `ω` differences the unfiltered velocity under every `derivative`, at its node count:
 a series of the raw field is exact only for an unmasked periodic band-limited one, and on a masked grid
 rings at the coast.
@@ -102,10 +102,10 @@ function enstrophy_flux(
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.AbstractGeometry{T}}
     _require_tangent_pair(grid, "enstrophy_flux")
     ω = vorticity(u, v, grid, Derivatives.derivative_plan(grid; nodes = _raw_nodes(derivative)); execution = execution)
-    vector = G <: FlowGeometries.Geometry.CartesianGeometry ? (; method) : (; vector_filter, transform)
+    filter = G <: FlowGeometries.Geometry.CartesianGeometry ? (; method) : (; vector_filter)
     return tracer_variance_flux(u, v, ω, grid, kernel, scale;
                                 execution = execution, mask_strategy = mask_strategy, derivative = derivative,
-                                vector...)
+                                transform = transform, filter...)
 end
 
 # The node count of the differences an unfiltered field takes under `derivative`.

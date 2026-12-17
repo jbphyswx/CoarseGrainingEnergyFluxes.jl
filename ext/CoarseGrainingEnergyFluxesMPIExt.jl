@@ -42,9 +42,6 @@ end
 _footprint(::Nothing, grid, kernel, scale, strategy) =
     CGEF.Filtering.build_footprint(grid, kernel, scale; mask_strategy = strategy)
 _footprint(fp::Union{CGEF.Filtering._SharedFootprint, CGEF.Filtering.AbstractProcessShare}, _, _, _, _) = fp
-_footprint(fp, _, _, _, _) = throw(ArgumentError(
-    "MPIBackend divides the real-space footprints among ranks; the $(nameof(typeof(fp))) engine runs in " *
-    "one process. Name a footprint engine (`engine = FootprintEngine()`) or plan with a local backend."))
 
 _passes!(out, field, grid, fp, strategy, ::Val{n}, ::Val{n}, k, nk, inner, comm) where {n} =
     _pass!(out, field, grid, fp, strategy, Val(n), k, nk, inner, comm)

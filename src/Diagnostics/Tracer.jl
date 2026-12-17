@@ -3,7 +3,7 @@
 # ---------------------------------------------------------------------------
 
 """
-    tracer_variance_flux(u, v, θ, grid, kernel, scale; execution=AutoBackend(), mask_strategy=ZeroFill())
+    tracer_variance_flux(u, v, θ, grid, kernel, scale; execution=AutoBackend(), mask_strategy=ZeroFill(), method=RealSpace(), transform=AutoSpectralBackend())
         -> Πθ
 
 Cross-scale flux of the tracer variance ½⟨θ'²⟩ at filter scale ℓ (the scalar analog of the kinetic
@@ -15,8 +15,8 @@ with the same sign convention as [`compute_Π!`](@ref): `Πθ > 0` is a forward 
 variance toward small scales, `Πθ < 0` an inverse cascade.
 
 With `θ` the buoyancy `b = -g ρ'/ρ₀` this is the cross-scale transfer of buoyancy variance, tied to
-available potential energy. This method serves a plane; a sphere and a volume have their own. The
-result lives in the memory of `execution`.
+available potential energy. This method serves a plane; a sphere and a volume have their own. `method` and
+`transform` are [`Filtering.plan_filter`](@ref)'s, and the result lives in the memory of `execution`.
 """
 function tracer_variance_flux(
     u::AbstractVecOrMat,
@@ -28,6 +28,7 @@ function tracer_variance_flux(
     execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(),
     mask_strategy::Filtering.AbstractMaskStrategy = Filtering.ZeroFill(),
     method::Filtering.AbstractFilterMethod = Filtering.RealSpace(),
+    transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
     derivative::Derivatives.AbstractDerivative = Derivatives.AutoDerivative(),
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.CartesianGeometry{T}}
     _require_tangent_pair(grid, "tracer_variance_flux")
@@ -35,7 +36,7 @@ function tracer_variance_flux(
     size(u) == gsz || throw(DimensionMismatch("u has size $(size(u)), grid expects $gsz"))
     size(v) == gsz || throw(DimensionMismatch("v has size $(size(v)), grid expects $gsz"))
     size(θ) == gsz || throw(DimensionMismatch("θ has size $(size(θ)), grid expects $gsz"))
-    plan = Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method)
+    plan = Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method, transform)
     ws = TracerFluxWorkspace(grid; execution = Filtering.plan_execution(plan))
     return tracer_variance_flux!(
         _zeros(ws.at, T, gsz), ws, u, v, θ, grid, kernel, scale;
@@ -363,7 +364,7 @@ function tracer_variance_flux!(
 end
 
 """
-    tracer_variance_flux(u, v, w, θ, grid::StructuredGrid{T,G,3}, kernel, scale; execution=AutoBackend(), mask_strategy=ZeroFill())
+    tracer_variance_flux(u, v, w, θ, grid::StructuredGrid{T,G,3}, kernel, scale; execution=AutoBackend(), mask_strategy=ZeroFill(), method=RealSpace(), transform=AutoSpectralBackend())
         -> Πθ
 
 The tracer-variance flux in a volume: the subfilter flux has a vertical component `τ_z = ⟨wθ⟩ - w̄θ̄`,
@@ -382,13 +383,14 @@ function tracer_variance_flux(
     execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(),
     mask_strategy::Filtering.AbstractMaskStrategy = Filtering.ZeroFill(),
     method::Filtering.AbstractFilterMethod = Filtering.RealSpace(),
+    transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
     derivative::Derivatives.AbstractDerivative = Derivatives.AutoDerivative(),
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.AbstractGeometry{T}}
     gsz = FlowGeometries.Grids.size_tuple(grid)
     for (nm, a) in (("u", u), ("v", v), ("w", w), ("θ", θ))
         size(a) == gsz || throw(DimensionMismatch("$nm has size $(size(a)), grid expects $gsz"))
     end
-    plan = Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method)
+    plan = Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method, transform)
     ws = TracerFlux3DWorkspace(grid; execution = Filtering.plan_execution(plan))
     return tracer_variance_flux!(
         _zeros(ws.at, T, gsz), ws, u, v, w, θ, grid, kernel, scale;

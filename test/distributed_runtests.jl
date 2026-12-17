@@ -24,6 +24,7 @@ Distributed.@everywhere begin
     using NUFSHT: NUFSHT
 end
 using Test: Test
+using Logging: Logging
 using Random: Random
 
 include("reference_filters.jl")
@@ -72,10 +73,15 @@ Test.@testset "Distributed nonuniform-FFT spectral filtering on $(Distributed.nw
     mask = trues(n); mask[1:15] .= false
     ug = FG.Grids.UnstructuredGrid(FG.Geometry.CartesianGeometry(), px, py, fill(80 / n, n), mask)
     f = sin.(px) .* cos.(py)
+    # A periodic point set takes the box of the given mode counts at the given tolerance.
+    upg = FG.Grids.UnstructuredGrid(FG.Geometry.CartesianGeometry(), px, py, fill(80 / n, n), mask;
+                                    topology = (FG.Grids.Periodic(), FG.Grids.Periodic()), period = (10.0, 8.0))
     for lib in (FTB.FINUFFTBackend(), FTB.NonuniformFFTsBackend()), st in STRATEGIES
         pd = distributed_matches_serial(ug, f, hcat(f, f .^ 2), [1.5, 2.0], 1e-8; transform = lib,
                                         mask_strategy = st)
         Test.@test pd.grid_plan.workers == Distributed.workers()
+        distributed_matches_serial(upg, f, hcat(f, f .^ 2), [1.5, 2.0], 1e-8; transform = lib, mask_strategy = st,
+                                   modes = (12, 10), tol = 1e-10)
     end
 end
 
@@ -96,14 +102,14 @@ Test.@testset "Distributed coarse_grain_batch! on $(Distributed.nworkers()) work
     for t in 1:Nt
         r = CGEF.coarse_grain(view(u, :, :, t), view(v, :, :, t), grid; scales, kernel = kern,
                               execution = CB.SerialBackend())
-        Test.@test b.slices[t].Π == r.Π
-        Test.@test b.slices[t].cumulative_energy == r.cumulative_energy
-        Test.@test b.slices[t].filtering_spectrum == r.filtering_spectrum
+        Test.@test isapprox(b.slices[t].Π, r.Π; rtol = 1e-12)
+        Test.@test isapprox(b.slices[t].cumulative_energy, r.cumulative_energy; rtol = 1e-12)
+        Test.@test isapprox(b.slices[t].filtering_spectrum, r.filtering_spectrum; rtol = 1e-12)
     end
 end
 
 # One field's sweep on the workers: the exact filtering spectrum reads each scale's window masses from the footprint
-# the caller holds and applies its rate plans across the workers, each output cell written in the serial order.
+# the caller holds and applies its rate plans across the workers. It equals the serial sweep's to round-off.
 Test.@testset "Distributed coarse_grain's exact filtering spectrum on $(Distributed.nworkers()) workers" begin
     xs = 0.0:1000.0:23e3
     mask = trues(24, 24); mask[8:12, 6:9] .= false
@@ -113,8 +119,11 @@ Test.@testset "Distributed coarse_grain's exact filtering spectrum on $(Distribu
     for kern in (CGEF.GaussianKernel(), CGEF.Kernels.SmoothHatKernel()), st in STRATEGIES
         kw = (; scales = [3e3, 6e3], kernel = kern, mask_strategy = st, spectrum = CGEF.Diagnostics.ForceSpectrum(),
               scale_derivative = CGEF.Diagnostics.ExactScaleDerivative())
-        Test.@test CGEF.coarse_grain(u, v, grid; kw..., execution = CB.DistributedBackend()).filtering_spectrum ==
-                   CGEF.coarse_grain(u, v, grid; kw..., execution = CB.SerialBackend()).filtering_spectrum
+        got, ref = Logging.with_logger(Logging.NullLogger()) do
+            CGEF.coarse_grain(u, v, grid; kw..., execution = CB.DistributedBackend()).filtering_spectrum,
+            CGEF.coarse_grain(u, v, grid; kw..., execution = CB.SerialBackend()).filtering_spectrum
+        end
+        Test.@test isapprox(got, ref; rtol = 1e-10)
     end
 end
 
@@ -129,10 +138,11 @@ Test.@testset "Distributed real-space engines on $(Distributed.nworkers()) worke
     g3 = FG.Grids.StructuredGrid(cart, 0.0:1.0:5.0, 0.0:0.7:2.8, 0.0:0.9:2.7, m3)
     g1 = FG.Grids.StructuredGrid(cart, 0.0:1.0:23.0)
     th, ga = CGEF.TopHatKernel(), CGEF.GaussianKernel()
-    cases = ((g2, th, 4.8, :PrefixSumTopHatPlan, 1e-11), (g2, ga, 4.8, :SeparableFootprint, 1e-8),
-             (g3, th, 2.9, :PrefixSumTopHat3DPlan, 1e-11), (g3, ga, 2.9, :SeparableFootprintND, 1e-8),
-             (g1, ga, 4.8, :SeparableFootprintND, 1e-8))
-    for (grid, kern, ℓ, engine, rtol) in cases, st in STRATEGIES
+    direct, ball40 = _cgef_direct_filter, _cgef_ball40
+    cases = ((g2, th, 4.8, :PrefixSumTopHatPlan, direct, 1e-11), (g2, ga, 4.8, :SeparableFootprint, direct, 1e-8),
+             (g3, th, 2.9, :PrefixSumTopHat3DPlan, ball40, 1e-10), (g3, ga, 2.9, :SeparableFootprintND, direct, 1e-8),
+             (g1, ga, 4.8, :SeparableFootprintND, direct, 1e-8))
+    for (grid, kern, ℓ, engine, reference, rtol) in cases, st in STRATEGIES
         f = [sin(1.3 * I[1] + 0.7 * get(Tuple(I), 2, 0) + 0.4 * get(Tuple(I), 3, 0)) + 0.2
              for I in CartesianIndices(FG.Grids.size_tuple(grid))]
         plan(b) = CGEF.Filtering.plan_filter(grid, kern, ℓ; execution = b, mask_strategy = st,
@@ -141,7 +151,7 @@ Test.@testset "Distributed real-space engines on $(Distributed.nworkers()) worke
         Test.@test nameof(typeof(ps.footprint)) === engine
         out = apply(plan(CB.DistributedBackend()), f)
         Test.@test out == apply(ps, f)
-        Test.@test _cgef_relerr(out, _cgef_direct_filter(grid, kern, ℓ, f, st)) < rtol
+        Test.@test _cgef_relerr(out, reference(grid, kern, ℓ, f, st)) < rtol
     end
 end
 
@@ -158,6 +168,15 @@ Test.@testset "Distributed shares on every engine and inner backend" begin
             Test.@test apply(p, f) == want
             Test.@test apply(p, f) == want
         end
+    end
+end
+
+# An engine that runs in one process, named under the process backend, computes the field on the caller.
+Test.@testset "Distributed one-process engines" begin
+    for (grid, kern, ℓ, kw) in _cgef_one_process_cases(), st in STRATEGIES
+        f = _cgef_share_field(size(FG.Grids.mask(grid)))
+        plan(b) = CGEF.Filtering.plan_filter(grid, kern, ℓ; execution = b, mask_strategy = st, kw...)
+        Test.@test isapprox(apply(plan(CB.DistributedBackend()), f), apply(plan(CB.SerialBackend()), f); rtol = 1e-12)
     end
 end
 

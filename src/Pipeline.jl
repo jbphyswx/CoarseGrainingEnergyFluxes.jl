@@ -402,7 +402,8 @@ field on a 1-D grid takes `coarse_grain(u, grid; …)`.
   reads no scalar filter plan, so none is built; under `Deformable` it takes
   `Filtering.CartesianComponents()`.
 - `transform::AbstractSpectralBackend=AutoSpectralBackend()`: the transform library of
-  `method = Spectral()` and of the generalized convolution
+  `method = Spectral()`, of the generalized convolution, and of the real-space sum by nonuniform FFTs over
+  Cartesian points ([`Filtering.NUFFTSumEngine`](@ref))
 - `L::Real=1`: reference length in the wavenumber `k_ℓ = L/ℓ`; it rescales the spectral density by
   `1/L` (see [`Diagnostics.filtering_spectrum`](@ref)).
 - `spectrum::AbstractSpectrumPolicy=Diagnostics.AutoSpectrum()`: how to fill `filtering_spectrum`.
@@ -1312,6 +1313,7 @@ function coarse_grain(
     execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(),
     mask_strategy::Filtering.AbstractMaskStrategy = Filtering.ZeroFill(),
     method::Union{Nothing, Filtering.AbstractFilterMethod} = nothing,
+    transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
     L::Real = one(T),
     spectrum::Diagnostics.AbstractSpectrumPolicy = Diagnostics.AutoSpectrum(),
     derivative::Derivatives.AbstractDerivative = Derivatives.AutoDerivative(),
@@ -1325,8 +1327,8 @@ function coarse_grain(
     return coarse_grain!(
         result, u, grid;
         scales = scales, kernel = kernel, workspace = workspace, filter_plans = filter_plans,
-        execution = execution, mask_strategy = mask_strategy, method = method, L = L, spectrum = spectrum,
-        derivative = derivative, scale_derivative = scale_derivative, pass = pass,
+        execution = execution, mask_strategy = mask_strategy, method = method, transform = transform, L = L,
+        spectrum = spectrum, derivative = derivative, scale_derivative = scale_derivative, pass = pass,
     )
 end
 
@@ -1341,6 +1343,7 @@ function coarse_grain!(
     execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(),
     mask_strategy::Filtering.AbstractMaskStrategy = Filtering.ZeroFill(),
     method::Union{Nothing, Filtering.AbstractFilterMethod} = nothing,
+    transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
     L::Real = one(T),
     spectrum::Diagnostics.AbstractSpectrumPolicy = Diagnostics.AutoSpectrum(),
     derivative::Derivatives.AbstractDerivative = Derivatives.AutoDerivative(),
@@ -1351,8 +1354,7 @@ function coarse_grain!(
     policy = _check_spectrum(kernel, spectrum)
     isempty(scales) && return result
     plans = filter_plans === nothing ?
-        _plan_filter_sweep(grid, kernel, scales, mask_strategy, execution, method,
-                           SpectralBackends.AutoSpectralBackend()) : filter_plans
+        _plan_filter_sweep(grid, kernel, scales, mask_strategy, execution, method, transform) : filter_plans
     _check_plan_strategy(plans, mask_strategy)
     ws = workspace === nothing ?   # 1-D: no vertical component
         Diagnostics.ΠWorkspace(grid; execution = Filtering.plan_execution(first(plans))) : workspace

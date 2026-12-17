@@ -69,19 +69,22 @@ A `deriv_plan` passed to a diagnostic differences filtered fields, so it is buil
 @inline _same_cells(_, _) = false
 
 """
-    _derived_plan(plan, grid, og, kernel, scale) -> plan
+    _derived_plan(plan, grid, og, kernel, scale; transform = AutoSpectralBackend()) -> plan
 
-The plan for a field the first filter produced, on `plan`'s backend. Under `ZeroFill` that field is
+The plan for a field the first filter produced, on `plan`'s backend and the library `transform` names. Under `ZeroFill` that field is
 defined at every cell of the output grid `og`, land included, so it is filtered with every cell active
 (a Germano moment's second filter reads `ū` over land); where `og` holds the same cells as `grid`, `plan`
 serves.
 """
-function _derived_plan(plan::Filtering.AbstractFilterPlan, grid, og, kernel, scale)
+function _derived_plan(
+    plan::Filtering.AbstractFilterPlan, grid, og, kernel, scale;
+    transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
+)
     _same_cells(grid, og) && return plan
     return Filtering.plan_filter(
         og, kernel, scale;
         mask_strategy = Filtering.ZeroFill(), execution = Filtering.plan_execution(plan),
-        method = Filtering.plan_method(plan),
+        method = Filtering.plan_method(plan), transform = transform,
     )
 end
 
@@ -811,7 +814,7 @@ function compute_Π!(
 end
 
 """
-    compute_Π!(Π::AbstractArray{T,3}, u, v, w, grid::StructuredGrid{T,Cartesian,3}, kernel, scale; workspace=nothing, filter_plan=nothing, deriv_plan=nothing, execution=AutoBackend(), mask_strategy=ZeroFill(), method=RealSpace())
+    compute_Π!(Π::AbstractArray{T,3}, u, v, w, grid::StructuredGrid{T,Cartesian,3}, kernel, scale; workspace=nothing, filter_plan=nothing, deriv_plan=nothing, execution=AutoBackend(), mask_strategy=ZeroFill(), method=RealSpace(), transform=AutoSpectralBackend())
 
 Cross-scale energy flux Π = -S̄_ij τ_ij in a Cartesian volume, every strain component from derivatives
 along all three axes and the mask applied per cell:
@@ -831,12 +834,13 @@ function compute_Π!(
     execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(),
     mask_strategy::Filtering.AbstractMaskStrategy = Filtering.ZeroFill(),
     method::Filtering.AbstractFilterMethod = Filtering.RealSpace(),
+    transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
     deriv_plan::_DerivRoute{<:FlowGeometries.Operators.StencilPlans} = nothing,
     derivative::Derivatives.AbstractDerivative = Derivatives.AutoDerivative(),
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.CartesianGeometry{T}}
     _validate_field_sizes(grid, Π, u, v, w)
     plan = filter_plan === nothing ?
-        Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method) : filter_plan
+        Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method, transform) : filter_plan
     ws = workspace === nothing ? ΠWorkspace(grid, (), w; execution = Filtering.plan_execution(plan)) : workspace
     _check_workspace_w(ws, w)
     _check_placement(ws.at, plan)
@@ -881,7 +885,7 @@ function _volume_flux!(Π, u, v, w, _grid, ws::ΠWorkspace, plan, dplan, _kernel
 end
 
 """
-    compute_Π!(Π::AbstractArray{T,3}, u, v, w, grid::StructuredGrid{T,Spherical,3}, kernel, scale; workspace=nothing, filter_plan=nothing, deriv_plan=nothing, execution=AutoBackend(), mask_strategy=ZeroFill(), method=RealSpace())
+    compute_Π!(Π::AbstractArray{T,3}, u, v, w, grid::StructuredGrid{T,Spherical,3}, kernel, scale; workspace=nothing, filter_plan=nothing, deriv_plan=nothing, execution=AutoBackend(), mask_strategy=ZeroFill(), method=RealSpace(), transform=AutoSpectralBackend())
 
 Cross-scale energy flux Π = -S̄_ij τ_ij in a spherical shell, the grid's third axis the radius `r` from
 the sphere's centre. The velocity is filtered in ambient Cartesian components (Aluie 2019) and rotated
@@ -911,12 +915,13 @@ function compute_Π!(
     execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(),
     mask_strategy::Filtering.AbstractMaskStrategy = Filtering.ZeroFill(),
     method::Filtering.AbstractFilterMethod = Filtering.RealSpace(),
+    transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
     deriv_plan::_DerivRoute{<:FlowGeometries.Operators.StencilPlans} = nothing,
     derivative::Derivatives.AbstractDerivative = Derivatives.AutoDerivative(),
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.SphericalGeometry{T}}
     _validate_field_sizes(grid, Π, u, v, w)
     plan = filter_plan === nothing ?
-        Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method) : filter_plan
+        Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method, transform) : filter_plan
     ws = workspace === nothing ? ΠWorkspace(grid, (), w; execution = Filtering.plan_execution(plan)) : workspace
     _check_workspace_w(ws, w)
     _check_placement(ws.at, plan)
@@ -945,7 +950,7 @@ end
     "a spherical shell's flux differences its filtered fields: pass `derivative = PhysicalDerivative()`"))
 
 """
-    compute_Π!(Π::AbstractVector, u, grid::StructuredGrid{T,Cartesian,1}, kernel, scale; workspace=nothing, filter_plan=nothing, deriv_plan=nothing, execution=AutoBackend(), mask_strategy=ZeroFill(), method=RealSpace(), derivative=AutoDerivative())
+    compute_Π!(Π::AbstractVector, u, grid::StructuredGrid{T,Cartesian,1}, kernel, scale; workspace=nothing, filter_plan=nothing, deriv_plan=nothing, execution=AutoBackend(), mask_strategy=ZeroFill(), method=RealSpace(), transform=AutoSpectralBackend(), derivative=AutoDerivative())
 
 Cross-scale energy flux Π = -S̄_xx τ_xx on a one-dimensional grid, from its single velocity component `u`,
 `derivative` taking `S̄_xx` as on the plane.
@@ -961,12 +966,13 @@ function compute_Π!(
     execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(),
     mask_strategy::Filtering.AbstractMaskStrategy = Filtering.ZeroFill(),
     method::Filtering.AbstractFilterMethod = Filtering.RealSpace(),
+    transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
     deriv_plan::_DerivRoute{<:FlowGeometries.Operators.StencilPlans} = nothing,
     derivative::Derivatives.AbstractDerivative = Derivatives.AutoDerivative(),
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.CartesianGeometry{T}}
     _validate_field_sizes(grid, Π, u)
     plan = filter_plan === nothing ?
-        Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method) : filter_plan
+        Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method, transform) : filter_plan
     ws = workspace === nothing ? ΠWorkspace(grid; execution = Filtering.plan_execution(plan)) : workspace
     _check_placement(ws.at, plan)
     og = _output(ws.at, plan)

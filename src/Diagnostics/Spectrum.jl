@@ -88,11 +88,11 @@ end
 
 function _kinetic_integral(r::_Residual, og::FlowGeometries.Grids.AbstractGrid, off::Int, b)
     raw, ū, mi, n = r.raw, r.ū, r.mask, r.ncell
-    T = eltype(first(ū))
+    z = zero(eltype(first(ū)))
     msk = FlowGeometries.Grids.mask(og)
     m = FlowGeometries.Grids.measure(og)
-    return FlowGeometries.Execution.reduce_indices(+, zero(T), length(og), b) do i
-        @inbounds _cell_on(msk, i) ? _ressq(raw, ū, mi, n, off + i) * T(m[i]) : zero(T)
+    return FlowGeometries.Execution.reduce_indices(+, z, length(og), b) do i
+        @inbounds _cell_on(msk, i) ? _ressq(raw, ū, mi, n, off + i) * oftype(z, m[i]) : z
     end
 end
 
@@ -172,11 +172,11 @@ end
 
 function _dot_integral(r::_Residual, x::Tuple, og::FlowGeometries.Grids.AbstractGrid, off::Int, bk)
     raw, ū, mi, n = r.raw, r.ū, r.mask, r.ncell
-    T = eltype(first(ū))
+    z = zero(eltype(first(ū)))
     msk = FlowGeometries.Grids.mask(og)
     m = FlowGeometries.Grids.measure(og)
-    return FlowGeometries.Execution.reduce_indices(+, zero(T), length(og), bk) do i
-        @inbounds _cell_on(msk, i) ? _resdot(raw, ū, mi, n, x, off + i) * T(m[i]) : zero(T)
+    return FlowGeometries.Execution.reduce_indices(+, z, length(og), bk) do i
+        @inbounds _cell_on(msk, i) ? _resdot(raw, ū, mi, n, x, off + i) * oftype(z, m[i]) : z
     end
 end
 

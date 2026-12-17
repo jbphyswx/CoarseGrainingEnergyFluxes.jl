@@ -491,6 +491,8 @@ struct OverlapWeightsND{N, O, F<:AbstractFloat, VF<:AbstractVector{F}}
     tiles::NTuple{N,Bool}
     ring::Bool
     box::Bool
+    # Only the form with its parameters given: empty tuples name no `F` or `VF`.
+    OverlapWeightsND{N,O,F,VF}(fields...) where {N,O,F,VF} = new{N,O,F,VF}(fields...)
 end
 
 function OverlapWeightsND(grid::FlowGeometries.Grids.StructuredGrid{T,G,N}, R::Real) where {T,G,N}
@@ -500,9 +502,9 @@ function OverlapWeightsND(grid::FlowGeometries.Grids.StructuredGrid{T,G,N}, R::R
     x = map(d -> F.(collect(FlowGeometries.Grids.coordinates(grid, d))), dirs)
     per = map(d -> FlowGeometries.Grids.isperiodic(grid, d) && length(x[d]) > 1, dirs)
     tiles = map(p -> cart && p, per)
-    return OverlapWeightsND(
-        _overlap_rule(FlowGeometries.Grids.grid_geometry(grid), R),
-        map(d -> _cell_faces(grid, d, F), dirs), x,
+    ov = _overlap_rule(FlowGeometries.Grids.grid_geometry(grid), R)
+    return OverlapWeightsND{N,typeof(ov),F,eltype(x)}(
+        ov, map(d -> _cell_faces(grid, d, F), dirs), x,
         map(d -> tiles[d] ? F(FlowGeometries.Grids.period(grid, d)) : zero(F), dirs),
         map(v -> (length(v) > 1 && v[end] < v[1]) ? -one(F) : one(F), x), tiles,
         !cart && per[1], !cart && !per[1] && length(x[1]) > 1,

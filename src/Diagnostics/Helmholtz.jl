@@ -3,7 +3,7 @@
 # ---------------------------------------------------------------------------
 
 """
-    compute_Π_decomposed(u, v, u_rot, v_rot, grid, kernel, scale; execution=AutoBackend(), mask_strategy=ZeroFill())
+    compute_Π_decomposed(u, v, u_rot, v_rot, grid, kernel, scale; execution=AutoBackend(), mask_strategy=ZeroFill(), method=RealSpace(), transform=AutoSpectralBackend())
         -> (; total, rotational, cross, divergent)
 
 Split the cross-scale flux `Π = −S̄:τ` on a plane into rotational–rotational `Π_RR`, divergent–divergent
@@ -34,6 +34,7 @@ function compute_Π_decomposed(
     execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(),
     mask_strategy::Filtering.AbstractMaskStrategy = Filtering.ZeroFill(),
     method::Filtering.AbstractFilterMethod = Filtering.RealSpace(),
+    transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
     derivative::Derivatives.AbstractDerivative = Derivatives.AutoDerivative(),
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.CartesianGeometry{T}}
     gsz = FlowGeometries.Grids.size_tuple(grid)
@@ -41,7 +42,7 @@ function compute_Π_decomposed(
     size(v) == gsz || throw(DimensionMismatch("v has size $(size(v)), grid expects $gsz"))
     size(u_rot) == gsz || throw(DimensionMismatch("u_rot has size $(size(u_rot)), grid expects $gsz"))
     size(v_rot) == gsz || throw(DimensionMismatch("v_rot has size $(size(v_rot)), grid expects $gsz"))
-    plan = Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method)
+    plan = Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method, transform)
     return compute_Π_decomposed!(
         PiDecomposedWorkspace(grid; execution = Filtering.plan_execution(plan)), u, v, u_rot, v_rot, grid,
         kernel, scale; filter_plan = plan, derivative = derivative,

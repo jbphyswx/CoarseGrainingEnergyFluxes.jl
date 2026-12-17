@@ -24,7 +24,9 @@ end
 The real-space engine a [`plan_filter`](@ref) builds, its `engine` keyword: [`AutoEngine`](@ref), the
 default, or one named. [`PaddedFFTEngine`](@ref) and [`ZonalFFTEngine`](@ref) evaluate the footprint sum by
 transforms on a rectilinear grid, [`BinnedTopHatEngine`](@ref) and [`NUFFTSumEngine`](@ref) over Cartesian
-points, and [`FootprintEngine`](@ref) is the grid's own `build_footprint`.
+points, and [`FootprintEngine`](@ref) is the grid's own `build_footprint`. A process backend divides a footprint
+among its processes; the transform and binned engines run in one process, so under `DistributedBackend(inner)`
+their plan computes the field on the calling process under `inner`, and under `MPIBackend(inner)` on every rank.
 """
 abstract type AbstractEngine end
 
@@ -60,7 +62,9 @@ struct BinnedTopHatEngine <: AbstractEngine end
 """
     NUFFTSumEngine()
 
-The kernel sum over Cartesian points by nonuniform FFTs, for a kernel with a transfer cutoff.
+The kernel sum over Cartesian points by nonuniform FFTs, for a kernel with a transfer cutoff. Its NUFFT library is
+the one [`plan_filter`](@ref)'s `transform` names, and the transforms' relative accuracy `tol`, or
+[`Kernels.truncation_tol`](@ref) of the grid's precision.
 """
 struct NUFFTSumEngine <: AbstractEngine end
 
@@ -284,7 +288,9 @@ end
 
 A reusable filter plan for `execution`, applied by `filter_apply!(out, field, plan)`: the real-space
 footprint, or under `method = Spectral()` the transform plan. `engine` names the real-space engine
-([`AbstractEngine`](@ref)); `AutoEngine()` takes the one with the fewest operations ([`_select_engine`](@ref)). A
+([`AbstractEngine`](@ref)); `AutoEngine()` takes the one with the fewest operations ([`_select_engine`](@ref)).
+`transform` names the library of a spectral plan's transform, and over Cartesian points the NUFFT library of the
+real-space sum by nonuniform FFTs ([`NUFFTSumEngine`](@ref)), whose relative accuracy `tol` sets. A
 spectral plan also takes `batch = nb`
 for a trailing batch axis and, over a spherical node set, `nufft`, the NUFFT library NUFSHT runs, and
 `analysis` ([`AbstractAnalysis`](@ref)); a keyword the method does not take raises an `ArgumentError`.
@@ -325,12 +331,12 @@ function plan_filter(
             grid_plan = grid_plan, scratch = scratch, _fft_keywords(fft_options)..., kwargs...,
         )
     end
-    isempty(kwargs) || _unused_keywords(kwargs, method)
+    nufft_keywords = _nufft_keywords(engine, grid, method, transform; kwargs...)
     resolved = _resolve_backend(execution, grid)
     _check_backend_compatible(grid, execution)
     return _physical_plan(
         resolved, engine, grid, kernel, scale, mask_strategy,
         (; mask_strategy = mask_strategy, cache_strategy = cache_strategy, grid_plan = grid_plan, scratch = scratch,
-           execution = resolved, _fft_keywords(fft_options)...),
+           execution = resolved, nufft_keywords..., _fft_keywords(fft_options)...),
     )
 end

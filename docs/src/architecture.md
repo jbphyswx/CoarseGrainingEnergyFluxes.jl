@@ -99,7 +99,8 @@ Two orthogonal choices control *how* a filter is evaluated:
      workspace on the inner backend and the shared field and output buffers, in a `Future` it owns; an MPI
      rank holds its contiguous block. An apply runs every block on the inner backend, serial, threaded or a
      device, and assembles the output in the shared buffers or by an in-place `Allreduce!`. A named
-     transform or binned engine on a process backend raises.
+     transform or binned engine runs in one process: its plan computes the whole field under the inner
+     backend, on the calling process under `DistributedBackend` and on every rank under `MPIBackend`.
    - An explicit request for a backend on a grid shape it has no hook for raises an `ArgumentError`;
      only `AutoBackend` downgrades to serial.
    - Every flat-cell layout — a node set, and the ring/cubed-sphere/healpix/icosahedral/Yin–Yang
@@ -126,7 +127,9 @@ evaluates it is chosen from the grid and kernel:
 | node CSR gather | any flat-cell layout: a node set, its list read from the point bins where Cartesian and from chord bins on a sphere, or a ring/cubed-sphere/healpix/icosahedral/Yin–Yang pixelization | `O(N·⟨neighbours⟩)` |
 
 `plan_filter(…; engine)` names an engine ([`Filtering.AbstractEngine`](@ref)); the default `AutoEngine()` takes
-the one above, or a transform below where it costs fewer operations. A node set's list is built and held in a
+the one above, or a transform below where it costs fewer operations. The nonuniform-FFT kernel sum runs on the
+NUFFT library `transform` names, `FlowTransformBindings.FINUFFTBackend()` or `NonuniformFFTsBackend()`, at the
+relative accuracy `tol`. A node set's list is built and held in a
 space-filling order of its points, so a ball query and an apply read nearby memory.
 
 Every one of these has a device kernel. The prefix-sum engines run as two launches — a scan that is

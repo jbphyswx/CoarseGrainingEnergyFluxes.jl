@@ -79,7 +79,7 @@ function compute_Π_strain_convergence!(
 end
 
 """
-    compute_Π_strain_convergence(u, v, grid, kernel, scale; execution=AutoBackend(), mask_strategy=ZeroFill())
+    compute_Π_strain_convergence(u, v, grid, kernel, scale; execution=AutoBackend(), mask_strategy=ZeroFill(), method=RealSpace(), transform=AutoSpectralBackend())
         -> (; total, strain, convergence, divergence, strain_magnitude)
 
 Split the 2D cross-scale flux into the two production terms of Srinivasan, Barkan & McWilliams (2023),
@@ -122,12 +122,13 @@ function compute_Π_strain_convergence(
     execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(),
     mask_strategy::Filtering.AbstractMaskStrategy = Filtering.ZeroFill(),
     method::Filtering.AbstractFilterMethod = Filtering.RealSpace(),
+    transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
     derivative::Derivatives.AbstractDerivative = Derivatives.AutoDerivative(),
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.CartesianGeometry{T}}
     gsz = FlowGeometries.Grids.size_tuple(grid)
     size(u) == gsz || throw(DimensionMismatch("u has size $(size(u)), grid expects $gsz"))
     size(v) == gsz || throw(DimensionMismatch("v has size $(size(v)), grid expects $gsz"))
-    plan = Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method)
+    plan = Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method, transform)
     return compute_Π_strain_convergence!(
         PiStrainWorkspace(grid; execution = Filtering.plan_execution(plan)), u, v, grid, kernel, scale;
         filter_plan = plan, derivative = derivative,
@@ -168,7 +169,7 @@ function compute_Π_strain_convergence(
     size(v) == gsz || throw(DimensionMismatch("v has size $(size(v)), grid expects $gsz"))
     ws, plan = _flux_setup(
         grid, u, nothing, workspace, nothing,
-        () -> Filtering.plan_filter(grid, kernel, scale; mask_strategy = mask_strategy, execution = execution);
+        () -> Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, transform);
         execution, mask_strategy, vector_filter, transform,
     )
     return compute_Π_strain_convergence!(
@@ -223,7 +224,7 @@ function compute_Π_strain_convergence!(
 end
 
 """
-    compute_Π_decomposed(u, v, w, u_rot, v_rot, w_rot, grid::StructuredGrid{T,Cartesian,3}, kernel, scale; execution=AutoBackend(), mask_strategy=ZeroFill())
+    compute_Π_decomposed(u, v, w, u_rot, v_rot, w_rot, grid::StructuredGrid{T,Cartesian,3}, kernel, scale; execution=AutoBackend(), mask_strategy=ZeroFill(), method=RealSpace(), transform=AutoSpectralBackend())
         -> (; total, rotational, cross, divergent)
 
 The rotational/divergent split of the 2-D [`compute_Π_decomposed`](@ref) in a Cartesian volume, over
@@ -242,6 +243,7 @@ function compute_Π_decomposed(
     execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(),
     mask_strategy::Filtering.AbstractMaskStrategy = Filtering.ZeroFill(),
     method::Filtering.AbstractFilterMethod = Filtering.RealSpace(),
+    transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
     derivative::Derivatives.AbstractDerivative = Derivatives.AutoDerivative(),
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.CartesianGeometry{T}}
     gsz = FlowGeometries.Grids.size_tuple(grid)
@@ -251,7 +253,7 @@ function compute_Π_decomposed(
     size(u_rot) == gsz || throw(DimensionMismatch("u_rot has size $(size(u_rot)), grid expects $gsz"))
     size(v_rot) == gsz || throw(DimensionMismatch("v_rot has size $(size(v_rot)), grid expects $gsz"))
     size(w_rot) == gsz || throw(DimensionMismatch("w_rot has size $(size(w_rot)), grid expects $gsz"))
-    plan = Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method)
+    plan = Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, method, transform)
     return compute_Π_decomposed!(
         PiDecomposed3DWorkspace(grid; execution = Filtering.plan_execution(plan)), u, v, w, u_rot, v_rot,
         w_rot, grid, kernel, scale;

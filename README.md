@@ -267,7 +267,8 @@ ext/
   KernelAbstractionsExt         — GPUBackend via KernelAbstractions
   DistributedExt                — DistributedBackend (Distributed + SharedArrays)
   MPIExt                        — MPIBackend (multi-node domain decomposition)
-  SpecialFunctionsExt           — exact top-hat spectral transfer 2·J₁(kR)/(kR)
+  BesselsExt                    — the Bessel functions J₁, J₂, J₃ of the 2-D kernels, on every backend
+  SpecialFunctionsExt           — the same Bessel functions, on the host
   CairoMakieExt                 — plot_Π_map / plot_spectrum implementations
 ```
 
@@ -303,9 +304,9 @@ ug = FlowGeometries.Grids.UnstructuredGrid(geom, x, y, mask; k = 8)  # k-nearest
 
 | Kernel | Description | Use case |
 |--------|-------------|----------|
-| `TopHatKernel(; cells = CellOverlap())` | Uniform weight within radius ℓ/2, each cell weighed by its area inside the disk, cap or geodesic disk (`CellCentre()`: by its centre) | Standard, most common (spectral transfer needs `using SpecialFunctions`) |
+| `TopHatKernel(; cells = CellOverlap())` | Uniform weight within radius ℓ/2, each cell weighed by its area inside the disk, cap or geodesic disk (`CellCentre()`: by its centre) | Standard, most common (spectral transfer needs `using Bessels` or `using SpecialFunctions`) |
 | `GaussianKernel(; α = 6)` | Gaussian, variance-matched to a box of width ℓ (`σ² = ℓ²/12`) | Smooth, differentiable, has an exact spectral transfer |
-| `SharpSpectralKernel()` | Ideal low-pass, `Ĝ = 1` for `k ≤ π/ℓ`; in real space its inverse transform in the grid's dimension (sinc, jinc, spherical Bessel), truncated near `10ℓ` | Scale separation with `method = Spectral()`; in real space the 2-D form needs `using SpecialFunctions` |
+| `SharpSpectralKernel()` | Ideal low-pass, `Ĝ = 1` for `k ≤ π/ℓ`; in real space its inverse transform in the grid's dimension (sinc, jinc, spherical Bessel), truncated near `10ℓ` | Scale separation with `method = Spectral()`; in real space the 2-D form needs `using Bessels` (every backend) or `using SpecialFunctions` (host) |
 | `SmoothHatKernel(; steepness = 10)` | Tanh-tapered top-hat (Storer et al.) | A box without the discontinuity; real space only on the plane |
 | `HyperGaussianKernel(; α = 1)` | Super-Gaussian, `exp(-α(2d/ℓ)⁴)` | Flatter core, steeper skirt than a Gaussian; real space only on the plane |
 | `HighOrderKernel(; order = 3, b_over_ℓ = 1/8)` | `order` vanishing moments, `order ∈ (3, 5)` (Sadek & Aluie `M^I`/`M^II`): the product `G(x)G(y)` on the plane, its isotropic form on a sphere | Lifts the filtering spectrum's `k⁻³` slope ceiling. Signed, so not for Π |
@@ -313,7 +314,7 @@ ug = FlowGeometries.Grids.UnstructuredGrid(geom, x, y, mask; k = 8)  # k-nearest
 On the plane `SmoothHatKernel` and `HyperGaussianKernel` have no closed-form transfer function; every
 other kernel can be used with `method = Spectral()`. On a sphere every kernel scales a degree-`l`
 harmonic by the Legendre transform of its real-space weight, `Kernels.spectral_transfer_degrees!`
-(`SharpSpectralKernel`'s needs `using SpecialFunctions`), which the spectral filter and the vector
+(`SharpSpectralKernel`'s needs `using Bessels` or `using SpecialFunctions`), which the spectral filter and the vector
 filter both use. `filtering_spectrum` requires a monotone `|Ĝ|²`, and only
 `GaussianKernel` and `SharpSpectralKernel` have one — see `Kernels.transfer_monotone`, or ask
 `check_setup`.

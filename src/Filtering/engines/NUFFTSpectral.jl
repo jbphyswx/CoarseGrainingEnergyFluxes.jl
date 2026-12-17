@@ -343,11 +343,12 @@ _nufft_library(t::SpectralBackends.AbstractNUFFTSpectralBackend) = throw(Argumen
 spectral_scratch(gp::NUFFTGridPlan) = _nufft_scratch(gp)
 
 """
-    distributed_nufft_grid_plan(nufft, grid, reach; execution::DistributedBackend, batch) -> AbstractGridPlan
+    distributed_nufft_grid_plan(nufft, grid; execution::DistributedBackend, batch, box, tol) -> AbstractGridPlan
     distributed_nufft_filter_plan(grid_plan, kernel, scale, mask_strategy) -> AbstractFilterPlan
 
 A nonuniform-FFT spectral plan whose points are divided among the worker processes, each holding the
-library plan over its block of the box padded for `reach`. Methods in the Distributed extension.
+library plan over its block with the modes of `box` (`_NodeBox` or `_ModeCounts`) at tolerance `tol`. Methods in
+the Distributed extension.
 """
 function distributed_nufft_grid_plan end
 function distributed_nufft_filter_plan end
@@ -360,15 +361,13 @@ distributed_nufft_grid_plan(args...; kwargs...) = throw(ArgumentError(
 # direction; `tol` is `nothing` for the library's default tolerance at the grid's precision.
 _nufft_grid_plan_for(nufft, grid, backend, batch, modes, tol, reach) =
     _nufft_grid_plan_for(identity, nufft, grid, backend, batch, modes, tol, reach)
-_nufft_grid_plan_for(k::K, nufft, grid, backend::ComputationalBackends.AbstractDistributedBackend, batch,
-                     ::Nothing, ::Nothing, reach) where {K} =
-    k(distributed_nufft_grid_plan(nufft, grid, reach; execution = backend, batch = batch))
+_nufft_grid_plan_for(k::K, nufft, grid, backend::ComputationalBackends.AbstractDistributedBackend, batch, modes, tol,
+                     reach) where {K} =
+    k(distributed_nufft_grid_plan(nufft, grid; execution = backend, batch = batch, box = _mode_box(modes, reach),
+                                  tol = tol))
 _nufft_grid_plan_for(k::K, nufft, grid, backend::ComputationalBackends.AbstractExecutionBackend, batch, modes, tol,
                      reach) where {K} =
     _nufft_grid_plan(k, nufft, grid; execution = backend, batch = batch, box = _mode_box(modes, reach), tol = tol)
-_nufft_grid_plan_for(_, _, _, ::ComputationalBackends.AbstractDistributedBackend, _, _, _, _) = throw(ArgumentError(
-    "a nonuniform-FFT plan divided among worker processes takes a mode per node at the default tolerance; " *
-    "drop `modes` and `tol`"))
 
 function spectral_grid_plan(
     spectral_backend::_NUFFTRoute, grid::FlowGeometries.Grids.UnstructuredGrid{T,G,D},
@@ -564,7 +563,7 @@ are padded by the kernel's radius, so that every image of a point lies past the 
 
 (Potts & Steidl 2003), with `|k|` up to [`Kernels.transfer_cutoff`](@ref). It is the node CSR engine's
 sum with the kernel continued past its truncation radius, where it is below
-[`Kernels.truncation_tol`](@ref) of its peak, and the transforms run at that tolerance.
+[`Kernels.truncation_tol`](@ref) of its peak, and the transforms run at that tolerance unless given another.
 
 `invden` is the reciprocal of the denominator, zero where it vanishes or, under `Deformable`, at an
 inactive node, and `dden` the denominator's derivative along each direction, which the quotient rule of
@@ -593,13 +592,14 @@ _driven_footprint(::NUFFTSumFootprint) = true
 _engine_of(::NUFFTSumFootprint) = NUFFTSumEngine()
 
 """
-    nufft_sum_footprint(grid, kernel, scale; mask_strategy = ZeroFill(), execution = SerialBackend())
-        -> NUFFTSumFootprint
+    nufft_sum_footprint(grid, kernel, scale; mask_strategy = ZeroFill(), execution = SerialBackend(),
+                        transform = AutoSpectralBackend(), tol = nothing) -> NUFFTSumFootprint
 
 The [`NUFFTSumFootprint`](@ref) of a kernel with a [`Kernels.transfer_cutoff`](@ref) over the cells of a
 Cartesian grid with no lattice of its own, a node set or a curvilinear mesh, read and written in the
-grid's linear cell order. The transforms run on the NUFFT library `AutoSpectralBackend` takes, on
-`_library_threads(execution)` threads.
+grid's linear cell order. The transforms run on the NUFFT library `transform` names, on
+`_library_threads(execution)` threads, at the relative accuracy `tol`, [`Kernels.truncation_tol`](@ref) when
+`nothing`.
 """
 nufft_sum_footprint(
     grid::FlowGeometries.Grids.AbstractGrid{G,T}, kernel::Kernels.AbstractFilterKernel, scale::T; kwargs...,
@@ -615,11 +615,12 @@ nufft_sum_footprint(
 function _nufft_sum_footprint(
     k::K, grid::FlowGeometries.Grids.UnstructuredGrid{T,G,D}, kernel::Kernels.AbstractFilterKernel, scale::T;
     mask_strategy::AbstractMaskStrategy = ZeroFill(),
-    execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.SerialBackend(), tol::T = Kernels.truncation_tol(T)
+    execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.SerialBackend(),
+    transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
+    tol::Union{Nothing,Real} = nothing,
 ) where {K, T<:AbstractFloat, G<:FlowGeometries.Geometry.AbstractCartesianGeometry{T}, D}
-    nufft = _nufft_library(SpectralBackends.AutoSpectralBackend())
     box = _KernelBox(T(Kernels.kernel_radius(kernel, scale, Val(D))), T(Kernels.transfer_cutoff(kernel, scale)))
-    return _nufft_grid_plan(nufft, grid; execution, box, tol = tol) do gp
+    return _nufft_grid_plan(_nufft_library(transform), grid; execution, box, tol = _nufft_tolerance(T, tol)) do gp
         k(_nufft_sum_from(gp, kernel, scale, mask_strategy))
     end
 end

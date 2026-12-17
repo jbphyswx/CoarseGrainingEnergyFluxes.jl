@@ -15,6 +15,7 @@ using NonuniformFFTs: NonuniformFFTs
 using FastSphericalHarmonics: FastSphericalHarmonics as FSH
 using NUFSHT: NUFSHT
 using SpecialFunctions: SpecialFunctions
+using Bessels: Bessels
 using OhMyThreads: OhMyThreads
 using Distributed: Distributed
 using SharedArrays: SharedArrays

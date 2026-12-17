@@ -129,7 +129,7 @@ filtering routines divide by the running area/volume-weighted sum.
 ### Top-Hat (box) — `TopHatKernel`
 
 Unit weight inside the disk/ball of radius `ℓ/2`, zero outside. The literature default
-(Aluie et al. 2018, Storer et al. 2022). Spectral filtering needs `using SpecialFunctions` to load
+(Aluie et al. 2018, Storer et al. 2022). Spectral filtering needs `using Bessels` or `using SpecialFunctions` to load
 the exact planar transfer function (Bessel `J₁`); see below.
 
 On a grid the top-hat's sum over cells weighs each cell as `cells` says ([`Kernels.AbstractCellWeight`](@ref)).
@@ -179,7 +179,7 @@ Ideal low-pass: `Ĝ_ℓ(k) = 1` for `k ≤ k_c = π/ℓ`, else `0`. `method = Sp
 G(r) ∝ J_{D/2}(k_c r) / (k_c r)^{D/2}:    sin x / x,   2 J₁(x)/x,   3 (sin x − x cos x)/x³,    x = k_c r,
 ```
 
-for `D = 1, 2, 3` (the two-dimensional form needs `using SpecialFunctions`). `G` decays as
+for `D = 1, 2, 3` (the two-dimensional form needs `using Bessels` or `using SpecialFunctions`). `G` decays as
 `r^{−(D+1)/2}`, so `∫|G|` diverges and no finite footprint reproduces the brick wall: the truncated
 kernel's transfer function ripples about it, most near `k_c`, with an amplitude falling as
 `1/(|k_c − k| R)` in the truncation radius `R`. The footprint ends near `10ℓ`, at the root of the
@@ -196,7 +196,7 @@ For spectral filtering, each mode of wavenumber magnitude `k` is multiplied by
 |--------|-----------|
 | `GaussianKernel(α)`   | `exp(−k² ℓ² / 4α)` |
 | `SharpSpectralKernel` | `1` if `k ≤ π/ℓ`, else `0` |
-| `TopHatKernel`        | `2 J₁(kR)/(kR)`, `R = ℓ/2` (needs `using SpecialFunctions`) |
+| `TopHatKernel`        | `2 J₁(kR)/(kR)`, `R = ℓ/2` (needs `using Bessels` or `using SpecialFunctions`) |
 | `HighOrderKernel`     | `∏_d Ĝ₁(k_d)` over the wavevector, `Ĝ₁(k) = Σₙ cₙ 2ρₙ sinc(kρₙ) / Σₙ cₙ 2ρₙ` with `ρₙ = ℓ/2 + nb` and `cₙ = aₙ − aₙ₊₁` |
 
 Along a bounded direction the spectral filter is, as the real-space one is, the convolution of the field

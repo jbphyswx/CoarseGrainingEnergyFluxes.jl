@@ -147,6 +147,15 @@ Test.@testset "The nonuniform-FFT kernel sum over points" begin
             Test.@test _cgef_relerr(CGEF.Filtering.filter_apply!(zero(f), f, plan(b)), ref) < 1e-9
         end
     end
+    # The plan runs on the library `transform` names, at the accuracy `tol` asks for.
+    g = FG.Grids.UnstructuredGrid(cart, xy, fill(400 / M, M), m)
+    ref = _cgef_cellset_filter(g, _CGEF_GA, 12.0, f, CGEF.Filtering.ZeroFill())
+    finufft(; kw...) = CGEF.Filtering.plan_filter(g, _CGEF_GA, 12.0; execution = _CGEF_SERIAL, transform = FTB.FINUFFTBackend(), kw...)
+    err(p) = _cgef_relerr(CGEF.Filtering.filter_apply!(zero(f), f, p), ref)
+    p = finufft()
+    Test.@test p.footprint.grid_plan.plan isa Base.get_extension(FTB, :FlowTransformBindingsFINUFFTExt).FINUFFTPlan
+    Test.@test err(p) < 1e-9
+    Test.@test 10 * err(p) < err(finufft(; tol = 1e-4)) < 1e-3
 end
 
 # A window sum read off a running sum is a difference of two numbers `row length / window` times larger

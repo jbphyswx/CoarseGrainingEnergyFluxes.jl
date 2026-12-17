@@ -1,6 +1,7 @@
 [deps]
 Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"
 Aqua = "4c88cf16-eb10-579e-8560-4a9242c79595"
+Bessels = "0e736298-9ec6-45e8-9647-e4fc86a2fe38"
 CoarseGrainingEnergyFluxes = "a8c2fbc6-778a-4d2b-8a8c-9c98efc7e8cf"
 ComputationalBackends = "5c6e2104-4040-447f-8fc0-66ec2223b019"
 DelaunayTriangulation = "927a84f5-c5f4-47a5-9785-b46e178433df"

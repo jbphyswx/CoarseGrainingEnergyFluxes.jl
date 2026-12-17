@@ -51,8 +51,8 @@ CoarseGrainingEnergyFluxes setup check
        `kernel = GaussianKernel()`, or `spectrum = Diagnostics.ForceSpectrum()` to compute it anyway.
     3. `method = Spectral()` is unavailable: ArgumentError: the two-dimensional top-hat transfer, its
        derivatives in the filter width and the sharp-spectral weight are the Bessel quotients
-       `2J₁(x)/x`, `8J₂(x)/x²` and `48J₃(x)/x³`, provided by the SpecialFunctions weak dependency.
-       Run `using SpecialFunctions`.
+       `2J₁(x)/x`, `8J₂(x)/x²` and `48J₃(x)/x³`. Run `using Bessels`, which every backend runs, or
+       `using SpecialFunctions`, which the host runs.
 ```
 
 Every field is readable programmatically too (`r.supports_spectrum`, `r.boundary_buffer_cells`, …), so
@@ -537,7 +537,7 @@ by the kernel's reach, so the result is the filter of the field extended by zero
 spherical-harmonic transforms need the whole sphere. A partial mask is supported by normalized convolution, `ZeroFill`/`Deformable` defined as for
 `RealSpace()`. `GaussianKernel` filters spectrally with no extra dependency, and so does
 `SharpSpectralKernel` on the plane; `TopHatKernel` on a two-dimensional plane needs
-`using SpecialFunctions` (for its exact planar Bessel-`J₁` transfer function — the one- and
+`using Bessels` or `using SpecialFunctions` (for its exact planar Bessel-`J₁` transfer function — the one- and
 three-dimensional forms and the spherical cap need no extra dependency), as does `SharpSpectralKernel` in
 real space on a two-dimensional grid and on a sphere, where its degree transfer is the Legendre transform
 of that two-dimensional weight.

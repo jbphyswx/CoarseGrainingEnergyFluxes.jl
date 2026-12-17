@@ -9,7 +9,7 @@ const _CGEF_EXTENSIONS = (
     :CoarseGrainingEnergyFluxesNUFSHTExt, :CoarseGrainingEnergyFluxesOhMyThreadsExt,
     :CoarseGrainingEnergyFluxesDistributedExt, :CoarseGrainingEnergyFluxesKernelAbstractionsExt,
     :CoarseGrainingEnergyFluxesKernelAbstractionsAbstractFFTsExt, :CoarseGrainingEnergyFluxesMPIExt,
-    :CoarseGrainingEnergyFluxesSpecialFunctionsExt,
+    :CoarseGrainingEnergyFluxesSpecialFunctionsExt, :CoarseGrainingEnergyFluxesBesselsExt,
 )
 
 # A device reduces each energy in its own order. The summands `½|ū|²·A` are non-negative, so two orders
@@ -19,6 +19,12 @@ const _CGEF_EXTENSIONS = (
 _cgef_device_energies(a, b, n) =
     isapprox(collect(a.cumulative_energy), collect(b.cumulative_energy); rtol = 2n * eps()) &&
     isapprox(collect(a.filtering_spectrum), collect(b.filtering_spectrum); rtol = 1e-10)
+
+# A device map against the host's: `NaN` at the same cells and the other values equal to rounding, a device kernel
+# taking its device's own math library.
+_cgef_device_map(d, h) = (a = Array(d); isequal(isnan.(a), isnan.(h)) &&
+                          isapprox(ifelse.(isnan.(a), zero(eltype(a)), a), ifelse.(isnan.(h), zero(eltype(h)), h);
+                                   rtol = 1e-12))
 
 # The exterior of the domain: the lattice continued past each bounded end at the edge gap, `K` cells
 # along a Cartesian direction. A regional longitude continues around the rest of the ring, half past
@@ -238,6 +244,10 @@ function _cgef_direct_filter(grid, kernel::CGEF.TopHatKernel{CGEF.Kernels.CellOv
     return out
 end
 
+# The three-dimensional cell overlap at 40 Gauss–Legendre nodes, which the engines agree with to 1e-10; at the default
+# 10 the reference's own ball fractions are only within about 1e-9.
+_cgef_ball40(grid, kernel, ℓ, f, strategy) = _cgef_direct_filter(grid, kernel, ℓ, f, strategy, 40)
+
 # The `CellOverlap` top-hat on a 2-D spheroid grid: each cell's measure times its fraction inside the geodesic disk
 # about the target, a grid of one row or one column taking the disk's arc of the parallel or meridian through it.
 function _cgef_geodesic_filter(grid, ℓ, f, strategy, n)
@@ -435,6 +445,26 @@ function _cgef_share_cases()
         (FG.Grids.StructuredGrid(cart, 0.0:1.0:5.0, 0.0:0.7:2.8, 0.0:0.9:2.7, trues(6, 5, 4)), th, 2.9, (;)),
         (FG.Grids.UnstructuredGrid(cart, px, py, fill(0.9, n), [mod(k, 7) != 0 for k in 1:n]), ga, 2.0,
          (; method = CGEF.Filtering.RealSpace())),
+    )
+end
+
+# One grid, kernel, scale and plan keywords per real-space engine that runs in one process, each named.
+function _cgef_one_process_cases()
+    F = CGEF.Filtering
+    cart = FG.Geometry.CartesianGeometry()
+    pua = FG.Axes.PeriodicUniformAxis
+    n = 120
+    px = [mod(0.618 * k * 11, 11.0) for k in 1:n]
+    py = [mod(0.7548 * k * 9, 9.0) for k in 1:n]
+    cloud = FG.Grids.UnstructuredGrid(cart, px, py, fill(0.9, n), [mod(k, 7) != 0 for k in 1:n])
+    ring = FG.Grids.StructuredGrid(FG.Geometry.SphericalGeometry(1.0), pua(0.0, 2π, 72), collect(range(-1.4, 1.4; length = 36)))
+    return (
+        (FG.Grids.StructuredGrid(cart, pua(0.0, 24.0, 24), pua(0.0, 12.6, 18)), CGEF.GaussianKernel(), 4.0,
+         (; engine = F.PaddedFFTEngine())),
+        (ring, CGEF.GaussianKernel(), 0.3, (; engine = F.ZonalFFTEngine())),
+        (cloud, CGEF.TopHatKernel(), 2.0, (; method = F.RealSpace(), engine = F.BinnedTopHatEngine())),
+        (cloud, CGEF.GaussianKernel(), 2.0,
+         (; method = F.RealSpace(), engine = F.NUFFTSumEngine(), transform = FTB.NonuniformFFTsBackend())),
     )
 end
 

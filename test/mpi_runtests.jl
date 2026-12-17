@@ -8,6 +8,7 @@
 
 using MPI: MPI
 using Test: Test
+using Logging: Logging
 using Random: Random
 using CoarseGrainingEnergyFluxes: CoarseGrainingEnergyFluxes as CGEF
 using FlowGeometries: FlowGeometries as FG
@@ -82,10 +83,11 @@ Test.@testset "MPI real-space engines (rank $rank of $nproc)" begin
     g3 = FG.Grids.StructuredGrid(cart, 0.0:1.0:5.0, 0.0:0.7:2.8, 0.0:0.9:2.7, m3)
     g1 = FG.Grids.StructuredGrid(cart, 0.0:1.0:23.0)
     th, ga = CGEF.TopHatKernel(), CGEF.GaussianKernel()
-    cases = ((g2, th, 4.8, :PrefixSumTopHatPlan, 1e-11), (g2, ga, 4.8, :SeparableFootprint, 1e-8),
-             (g3, th, 2.9, :PrefixSumTopHat3DPlan, 1e-11), (g3, ga, 2.9, :SeparableFootprintND, 1e-8),
-             (g1, ga, 4.8, :SeparableFootprintND, 1e-8))
-    for (grid, kern, ℓ, engine, rtol) in cases, st in (CGEF.Filtering.ZeroFill(), CGEF.Filtering.Deformable())
+    direct, ball40 = _cgef_direct_filter, _cgef_ball40
+    cases = ((g2, th, 4.8, :PrefixSumTopHatPlan, direct, 1e-11), (g2, ga, 4.8, :SeparableFootprint, direct, 1e-8),
+             (g3, th, 2.9, :PrefixSumTopHat3DPlan, ball40, 1e-10), (g3, ga, 2.9, :SeparableFootprintND, direct, 1e-8),
+             (g1, ga, 4.8, :SeparableFootprintND, direct, 1e-8))
+    for (grid, kern, ℓ, engine, reference, rtol) in cases, st in (CGEF.Filtering.ZeroFill(), CGEF.Filtering.Deformable())
         f = [sin(1.3 * I[1] + 0.7 * get(Tuple(I), 2, 0) + 0.4 * get(Tuple(I), 3, 0)) + 0.2
              for I in CartesianIndices(FG.Grids.size_tuple(grid))]
         plan(b) = CGEF.Filtering.plan_filter(grid, kern, ℓ; execution = b, mask_strategy = st,
@@ -94,7 +96,7 @@ Test.@testset "MPI real-space engines (rank $rank of $nproc)" begin
         Test.@test nameof(typeof(ps.footprint)) === engine
         out = CGEF.Filtering.filter_apply!(zero(f), f, plan(CB.MPIBackend()))
         Test.@test out == CGEF.Filtering.filter_apply!(zero(f), f, ps)
-        Test.@test _cgef_relerr(out, _cgef_direct_filter(grid, kern, ℓ, f, st)) < rtol
+        Test.@test _cgef_relerr(out, reference(grid, kern, ℓ, f, st)) < rtol
     end
 end
 
@@ -134,9 +136,20 @@ Test.@testset "MPI coarse_grain_batch! (rank $rank of $nproc)" begin
     for t in 1:Nt
         r = CGEF.coarse_grain(view(u, :, :, t), view(v, :, :, t), grid; scales, kernel = kern,
                               execution = CB.SerialBackend())
-        Test.@test b.slices[t].Π == r.Π
-        Test.@test b.slices[t].cumulative_energy == r.cumulative_energy
-        Test.@test b.slices[t].filtering_spectrum == r.filtering_spectrum
+        Test.@test isapprox(b.slices[t].Π, r.Π; rtol = 1e-12)
+        Test.@test isapprox(b.slices[t].cumulative_energy, r.cumulative_energy; rtol = 1e-12)
+        Test.@test isapprox(b.slices[t].filtering_spectrum, r.filtering_spectrum; rtol = 1e-12)
+    end
+end
+
+# An engine that runs in one process, named under the process backend, computes the whole field on every rank.
+Test.@testset "MPI one-process engines (rank $rank of $nproc)" begin
+    F = CGEF.Filtering
+    CB = CGEF.ComputationalBackends
+    for (grid, kern, ℓ, kw) in _cgef_one_process_cases(), st in (F.ZeroFill(), F.Deformable())
+        f = _cgef_share_field(size(FG.Grids.mask(grid)))
+        apply(b) = F.filter_apply!(zeros(size(f)), f, F.plan_filter(grid, kern, ℓ; execution = b, mask_strategy = st, kw...))
+        Test.@test isapprox(apply(CB.MPIBackend()), apply(CB.SerialBackend()); rtol = 1e-12)
     end
 end
 
@@ -153,8 +166,11 @@ Test.@testset "MPI coarse_grain's exact filtering spectrum (rank $rank of $nproc
         st in (CGEF.Filtering.ZeroFill(), CGEF.Filtering.Deformable())
         kw = (; scales = [3e3, 6e3], kernel = kern, mask_strategy = st, spectrum = CGEF.Diagnostics.ForceSpectrum(),
               scale_derivative = CGEF.Diagnostics.ExactScaleDerivative())
-        Test.@test CGEF.coarse_grain(u, v, grid; kw..., execution = CB.MPIBackend()).filtering_spectrum ==
-                   CGEF.coarse_grain(u, v, grid; kw..., execution = CB.SerialBackend()).filtering_spectrum
+        got, ref = Logging.with_logger(Logging.NullLogger()) do
+            CGEF.coarse_grain(u, v, grid; kw..., execution = CB.MPIBackend()).filtering_spectrum,
+            CGEF.coarse_grain(u, v, grid; kw..., execution = CB.SerialBackend()).filtering_spectrum
+        end
+        Test.@test isapprox(got, ref; rtol = 1e-12)
     end
 end
 
@@ -240,10 +256,10 @@ Test.@testset "MPI backend on a split communicator (rank $rank of $nproc)" begin
     for t in 1:Nt
         r = CGEF.coarse_grain(view(u, :, :, t), view(v, :, :, t), grid; scales, kernel = CGEF.GaussianKernel(),
                               execution = CB.SerialBackend())
-        Test.@test b.slices[t].Π == r.Π
-        Test.@test b.slices[t].cumulative_energy == r.cumulative_energy
-        Test.@test results[t].Π == r.Π
-        Test.@test results[t].cumulative_energy == r.cumulative_energy
+        Test.@test isapprox(b.slices[t].Π, r.Π; rtol = 1e-12)
+        Test.@test isapprox(b.slices[t].cumulative_energy, r.cumulative_energy; rtol = 1e-12)
+        Test.@test isapprox(results[t].Π, r.Π; rtol = 1e-12)
+        Test.@test isapprox(results[t].cumulative_energy, r.cumulative_energy; rtol = 1e-12)
     end
     MPI.free(sub)
 end

@@ -3,7 +3,7 @@
 # ---------------------------------------------------------------------------
 
 """
-    tau_decomposition(u, v, grid, kernel, scale; execution=AutoBackend(), mask_strategy=ZeroFill())
+    tau_decomposition(u, v, grid, kernel, scale; execution=AutoBackend(), mask_strategy=ZeroFill(), transform=AutoSpectralBackend())
         -> (; L, C, R)
 
 Split the 2D subfilter-scale stress `τ_ij = ⟨u_i u_j⟩ - ū_i ū_j` into Leonard, Cross, and Reynolds
@@ -26,10 +26,12 @@ function tau_decomposition(
     scale::T;
     execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(),
     mask_strategy::Filtering.AbstractMaskStrategy = Filtering.ZeroFill(),
+    transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.CartesianGeometry{T}}
-    plan = Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution)
+    plan = Filtering.plan_filter(grid, kernel, scale; mask_strategy, execution, transform)
     return tau_decomposition!(TauWorkspace(grid; execution = Filtering.plan_execution(plan)), u, v, grid,
-                              kernel, scale; filter_plan = plan)
+                              kernel, scale; filter_plan = plan,
+                              derived_plan = _derived_plan(plan, grid, output_grid(grid, plan), kernel, scale; transform))
 end
 
 """
@@ -161,6 +163,7 @@ function tau_decomposition(
     return tau_decomposition!(
         Sym3TauWorkspace(grid; execution = Filtering.plan_execution(plan), vector_filter = vf), u, v, grid,
         kernel, scale; filter_plan = plan,
+        derived_plan = _derived_plan(plan, grid, output_grid(grid, plan), kernel, scale; transform),
     )
 end
 

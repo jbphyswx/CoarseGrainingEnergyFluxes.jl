@@ -92,7 +92,7 @@ transform in the grid's `D` dimensions, `G(r) ∝ J_{D/2}(k_c r)/(k_c r)^{D/2}`,
 | `D` | weight at `x = k_c r` |
 |---|---|
 | 1 | `sin x / x` |
-| 2 | `2 J₁(x)/x`, from `SpecialFunctions` (run `using SpecialFunctions`) |
+| 2 | `2 J₁(x)/x`, from Bessels.jl or SpecialFunctions.jl (run `using Bessels` or `using SpecialFunctions`) |
 | 3 | `3 (sin x − x cos x)/x³` |
 
 `G` decays as `r^{-(D+1)/2}`, so `∫|G|` diverges and a truncated footprint's transfer function ripples
@@ -513,15 +513,26 @@ end
 @inline _ball_rate2(x::T, ::Val{D}) where {T<:AbstractFloat, D} =
     -_ball_transform(x, Val(D + 2)) / T(D + 2) + x^2 / T((D + 2) * (D + 4)) * _ball_transform(x, Val(D + 4))
 
-# `D = 2`, `4` and `6` are `2J₁(x)/x`, `8J₂(x)/x²` and `48J₃(x)/x³`, defined by the SpecialFunctions extension as
-# the more specific `Val{2}`, `Val{4}` and `Val{6}` methods.
-@noinline function _ball_transform(::T, ::Val{D}) where {T<:AbstractFloat, D}
-    throw(ArgumentError(D in (2, 4, 6) ?
-        "the two-dimensional top-hat transfer, its derivatives in the filter width and the sharp-spectral " *
-        "weight are the Bessel quotients `2J₁(x)/x`, `8J₂(x)/x²` and `48J₃(x)/x³`, provided by the SpecialFunctions " *
-        "weak dependency. Run `using SpecialFunctions`." :
-        "the top-hat transfer and sharp-spectral weight are defined in 1, 2 and 3 dimensions; got $D."))
-end
+# `D = 2`, `4` and `6` are `2J₁(x)/x`, `8J₂(x)/x²` and `48J₃(x)/x³`, 1 at `x = 0`.
+@inline _ball_transform(x::T, ::Val{2}) where {T<:AbstractFloat} = iszero(x) ? one(T) : T(2) * _besselj(1, x) / x
+@inline _ball_transform(x::T, ::Val{4}) where {T<:AbstractFloat} = iszero(x) ? one(T) : T(8) * _besselj(2, x) / x^2
+@inline _ball_transform(x::T, ::Val{6}) where {T<:AbstractFloat} = iszero(x) ? one(T) : T(48) * _besselj(3, x) / x^3
+
+@noinline _ball_transform(::T, ::Val{D}) where {T<:AbstractFloat, D} = throw(ArgumentError(
+    "the top-hat transfer and sharp-spectral weight are defined in 1, 2 and 3 dimensions; got $D."))
+
+"""
+    _besselj(n, x)
+
+The Bessel function `Jₙ(x)` of integer order `n`: Bessels.jl's (`using Bessels`), which device kernels compile, or
+SpecialFunctions.jl's (`using SpecialFunctions`) on the host. A float takes Bessels.jl's when both are loaded.
+"""
+@noinline _besselj(::Integer, _) = throw(ArgumentError(_NO_BESSEL))
+
+const _NO_BESSEL =
+    "the two-dimensional top-hat transfer, its derivatives in the filter width and the sharp-spectral weight are the " *
+    "Bessel quotients `2J₁(x)/x`, `8J₂(x)/x²` and `48J₃(x)/x³`. Run `using Bessels`, which every backend runs, or " *
+    "`using SpecialFunctions`, which the host runs."
 
 # ---------------------------------------------------------------------------
 # Kernel support boundary

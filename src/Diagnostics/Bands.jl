@@ -10,7 +10,7 @@ Asks [`band_energies`](@ref) for the map of every band as well as its average.
 struct BandMaps end
 
 """
-    band_energies(u, v, w, grid, kernel, scales; maps=nothing, filter_plans=nothing, execution=AutoBackend(), mask_strategy=ZeroFill(), method=nothing, vector_filter=nothing, transform=AutoSpectralBackend())
+    band_energies(u, v, w, grid, kernel, scales; maps=nothing, filter_plans=nothing, execution=AutoBackend(), mask_strategy=ZeroFill(), method=nothing, vector_filter=nothing, transform=AutoSpectralBackend(), nufft=AutoSpectralBackend())
         -> (; bands, resolved, total, band_maps, resolved_map)
 
 Split the kinetic energy into contributions from each scale band, using the repeated-filter
@@ -45,8 +45,8 @@ over the active cells, which does not conserve the integral.
 On a grid of non-Cartesian geometry `f_n` is the filtered velocity [`compute_Π!`](@ref) uses. On the
 surface of a sphere `vector_filter` ([`Filtering.resolve_vector_filter`](@ref)) filters it: by default
 the generalized convolution of Aluie (2019), which multiplies the degree-`n` part of `f` and of the
-scalar `|f|²` by the same `Ĝ(n)`, its spin transforms chosen by `transform`; it reads no scalar filter
-plan, and none is built for it. `Filtering.CartesianComponents()`, and every spheroid, takes the local
+scalar `|f|²` by the same `Ĝ(n)`, its spin transforms chosen by `transform` and the NUFFT library NUFSHT's run
+on by `nufft`; it reads no scalar filter plan, and none is built for it. `Filtering.CartesianComponents()`, and every spheroid, takes the local
 part of the filtered ambient Cartesian components of `f_{n-1}` and filters `|f|²` as a scalar.
 
 The second-moment form has no cross terms between bands (Aluie & Eyink 2009). Under a scalar or
@@ -85,7 +85,8 @@ end
 
 """
     BandWorkspace(grid, kernel, scales, w = nothing; maps = nothing, filter_plans = nothing, execution = AutoBackend(),
-                  mask_strategy = ZeroFill(), method = nothing, vector_filter = nothing, transform = AutoSpectralBackend())
+                  mask_strategy = ZeroFill(), method = nothing, vector_filter = nothing, transform = AutoSpectralBackend(),
+                  nufft = AutoSpectralBackend())
 
 What [`band_energies!`](@ref) reads and writes on `grid` for `kernel` at `scales`, in ascending order: the
 sweep's filter plans and those of the fields after the first band, or on a sphere the generalized
@@ -127,6 +128,7 @@ function BandWorkspace(
     method::Union{Nothing, Filtering.AbstractFilterMethod} = nothing,
     vector_filter::Union{Nothing, Filtering.AbstractVectorFilter} = nothing,
     transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
+    nufft::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
 ) where {T<:AbstractFloat, G<:FlowGeometries.Geometry.AbstractGeometry{T}}
     isempty(scales) && throw(ArgumentError("band_energies needs at least one scale"))
     issorted(scales) || throw(ArgumentError(
@@ -141,7 +143,7 @@ function BandWorkspace(
     plans = _setup_plan(filter_plans, vf, sweep)
     backend = _plan_backend(plans, execution)
     at = Placement(grid; execution = backend)
-    spin = _band_spin(vf, grid, at, transform, strategy)
+    spin = _band_spin(vf, grid, at, transform, nufft, strategy)
     og, dplans = _band_derived(plans, grid, at, kernel, scales, backend, transform)
     z() = _zeros(at, T, FlowGeometries.Grids.size_tuple(grid))
     triple() = (z(), z(), z())
@@ -153,9 +155,9 @@ function BandWorkspace(
 end
 
 # The generalized convolution's filter where the vector filter is one, at the plans' strategy.
-_band_spin(vf::Filtering.GeneralizedConvolution, grid, at, transform, strategy) =
-    _spin_of(_spin_filter(grid, at, vf, transform, SpectralBackends.AutoSpectralBackend()), strategy)
-_band_spin(_, _, _, _, _) = nothing
+_band_spin(vf::Filtering.GeneralizedConvolution, grid, at, transform, nufft, strategy) =
+    _spin_of(_spin_filter(grid, at, vf, transform, nufft), strategy)
+_band_spin(_, _, _, _, _, _) = nothing
 
 # The grid every band after the first is read on, and its plans: band 1 filters `u`, every later band the
 # previous band's output, defined on the plans' output grid.

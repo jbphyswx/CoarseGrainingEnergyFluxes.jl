@@ -6,35 +6,18 @@
 # a loop fails. The first testset asserts the guard is armed.
 #
 # Every input lives on the device and every result is compared with the serial one on the host. A map is
-# the same arithmetic per cell on either side, so the two agree exactly. A domain sum is reduced in the
-# device's own order: two orders of a sum of `n` terms lie within `2n·eps·Σ|xᵢ|` of each other.
+# the same arithmetic per cell in the device's own math library, so the two agree to rounding. A domain sum is
+# reduced in the device's own order: two orders of a sum of `n` terms lie within `2n·eps·Σ|xᵢ|` of each other.
 
-# A KernelAbstractions backend whose memory is `JLArray`s. KernelAbstractions declares `synchronize` with
-# no default and JLArrays supplies none for this backend, so it is defined here; the kernel-call method,
-# KernelAbstractions' extension point for a backend, hands each launch to JLArrays.
-struct _CGEFNoScalar <: KA.GPU end
-KA.allocate(::_CGEFNoScalar, ::Type{T}, dims::Tuple) where {T} = JLArrays.JLArray{T}(undef, dims)
-KA.synchronize(::_CGEFNoScalar) = nothing
-# `@kernel` builds the host variant of a kernel when `isgpu` is false, and the launch below runs it on the
-# host.
-KA.isgpu(::_CGEFNoScalar) = false
-function (k::KA.Kernel{_CGEFNoScalar, W, N, F})(args...; ndrange = nothing, workgroupsize = nothing) where {W, N, F}
-    jl = KA.Kernel{JLArrays.JLBackend, W, N, F}(JLArrays.JLBackend(), k.f)
-    return jl(args...; ndrange = ndrange, workgroupsize = workgroupsize)
-end
-# `Adapt.adapt(backend, x)` moves the arrays of `x` into the backend's memory.
-Adapt.adapt_storage(::_CGEFNoScalar, a::Array) = Adapt.adapt(JLArrays.JLArray, a)
-Adapt.adapt_storage(::_CGEFNoScalar, a::JLArrays.JLArray) = a
-
-const _CGEF_DEV = CGEF.ComputationalBackends.GPUBackend(_CGEFNoScalar())
+const _CGEF_DEV = CGEF.ComputationalBackends.GPUBackend(JLArrays.JLBackend())
 const _CGEF_HOST = CGEF.ComputationalBackends.SerialBackend()
 
 _cgef_d(x::AbstractArray) = JLArrays.JLArray(x)
 _cgef_d(::Nothing) = nothing
 
-# A device result against the host one: each array is in device memory and equals the host's, which holds
+# A device result against the host one: each array is in device memory and agrees with the host's, which holds
 # a nonzero value.
-_cgef_same(d::AbstractArray, h::AbstractArray) = d isa JLArrays.JLArray && Array(d) == h && any(!iszero, h)
+_cgef_same(d::AbstractArray, h::AbstractArray) = d isa JLArrays.JLArray && _cgef_device_map(d, h) && any(!iszero, h)
 _cgef_same(d::NamedTuple, h::NamedTuple) = keys(d) == keys(h) && all(k -> _cgef_same(d[k], h[k]), keys(d))
 
 # A device result whose host counterpart evaluates the same sums in another order, `n` terms per value.
@@ -292,7 +275,7 @@ Test.@testset "Energies and sweeps on the device" begin
     Πb = Array(b.Π)
     for t in 1:3
         r = CGEF.coarse_grain(ub[:, :, t], vb[:, :, t], gc; scales, kernel = k, execution = _CGEF_HOST)
-        Test.@test Πb[:, :, :, t] == r.Π
+        Test.@test _cgef_device_map(Πb[:, :, :, t], r.Π)
         Test.@test _cgef_device_energies(b.slices[t], r, length(u))
     end
 end
